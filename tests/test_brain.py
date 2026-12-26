@@ -364,9 +364,9 @@ def test_stanze_salvate_ricevono_i_nuovi_campi_predefiniti():
     saved = {"rooms": [{"name": "Studio", "camera": "camera.studio", "goal": "x"},
                        {"name": "Cucina", "camera": "camera.cucina", "goal": "x", "speaker": "none"}]}
     shipped = config._shipped_rooms()
-    assert shipped["studio"]["speaker"] == "notify.alexa_media_echo_studio"
+    assert shipped["studio"]["satellite"] == "assist_satellite.echo_studio_assist_satellite"
     o = config.fill_room_defaults(saved, shipped)
-    assert o["rooms"][0]["speaker"] == "notify.alexa_media_echo_studio"
+    assert o["rooms"][0]["satellite"] == "assist_satellite.echo_studio_assist_satellite"
     assert o["rooms"][1]["speaker"] is None
     assert o["rooms"][1]["motion"] == "binary_sensor.motion_cucina_xiaomi_occupancy"
 

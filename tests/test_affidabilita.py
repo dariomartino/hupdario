@@ -784,3 +784,147 @@ async def test_errore_http_senza_token():
                 assert "500" in str(err.value) and "SEGRETO" not in repr(err.value)
     finally:
         await runner.cleanup()
+
+
+# ------------------------------------------------------------------ coda, fatto a voce e priorità
+def comando(brain, cmd, **kw):
+    return brain.on_command({"data": {"command": cmd, "satellite": "assist_satellite.letto", **kw}})
+
+
+def dette(ha):
+    return [c[2].get("start_message") or c[2].get("message") for c in ha.calls if c[0] == "assist_satellite"]
+
+
+@aio
+async def test_prossimo_mette_in_coda_e_propone_un_altra_stanza(env):
+    brain, ha, llm, mem, clock = env
+    ha.states["camera.studio"] = "idle"
+    primo = await proposto(env)
+    llm.vision_results = [nuovo("Sgombra la scrivania", "La scrivania?")]
+    await comando(brain, "prossimo")
+    await settle()
+    assert mem.task(primo.id).status == "in_coda"
+    assert [t.text for t in mem.open_tasks()] == ["Sgombra la scrivania"]
+    assert ("notify", "mobile_app_tel", {"message": "clear_notification", "data": {"tag": f"hup_{primo.id}"}}) in ha.calls
+    assert dette(ha) == ["La scrivania?"]
+    assert "Metti la pentola" not in llm.prompts[-1]  # ha guardato lo studio, non di nuovo la cucina
+
+
+@aio
+async def test_prossimo_senza_altro_riprende_la_coda_a_turno(env):
+    brain, ha, llm, mem, clock = env
+    ha.states["camera.studio"] = "idle"
+    a = await proposto(env)
+    llm.vision_results = [nuovo("B")]
+    await comando(brain, "prossimo")
+    await settle()
+    b = mem.open_tasks()[0]
+    clock.advance(1)
+    await comando(brain, "prossimo")  # niente di nuovo da guardare: tocca al primo
+    await settle()
+    assert (mem.task(a.id).status, mem.task(b.id).status) == ("aperto", "in_coda")
+    assert "In coda c'è: Metti la pentola" in dette(ha)[-1]
+
+
+@aio
+async def test_la_coda_torna_da_sola_dopo_un_controllo(env):
+    brain, ha, llm, mem, clock = env
+    t = await proposto(env)
+    mem.update_task(t.id, status="in_coda", reminders=0, next_action_at=clock() + 1800)
+    clock.advance(29)
+    await brain.tick()
+    assert mem.task(t.id).status == "in_coda" and len(llm.prompts) == 1  # stanza in coda: non la riguarda
+    clock.advance(2)
+    llm.vision_results = [verdetto(t, "non_fatto", "La pentola?")]
+    await brain.tick()
+    assert mem.task(t.id).status == "aperto" and mem.task(t.id).reminders == 1
+    mem.update_task(t.id, status="in_coda", next_action_at=clock() + 9e9)
+    clock.advance(25 * 60)
+    ha.states["camera.cucina"] = "unavailable"
+    await brain.tick()
+    assert mem.task(t.id).status == "lasciato"
+
+
+@aio
+async def test_fatto_a_voce(env):
+    brain, ha, llm, mem, clock = env
+    await comando(brain, "fatto")
+    assert dette(ha) == ["Adesso non c'è nessun compito attivo."]
+    t = await proposto(env)
+    altro = mem.add_task("Studio", "Sgombra la scrivania.", clock() + 9e9)
+    mem.update_task(altro.id, status="in_coda")
+    await comando(brain, "fatto")
+    assert mem.task(t.id).status == "da_verificare"
+    assert dette(ha)[-1] == ("Segnato come fatto: Metti la pentola nel lavello. In coda c'è: Sgombra la scrivania. "
+                             "Se vuoi continuare, di': prossimo compito.")
+
+
+@aio
+async def test_prossimo_nel_dialogo_e_in_chat(env):
+    brain, ha, llm, mem, clock = env
+    ha.states["camera.studio"] = "idle"
+    a = await proposto(env)
+    llm.vision_results = [nuovo("B")]
+    await brain.on_feedback_event({"data": {"task_id": a.id, "esito": "prossimo"}})
+    for _ in range(20):
+        await settle()
+    b = mem.open_tasks()[0]
+    assert b.text == "B" and mem.task(a.id).status == "in_coda"
+    res = await brain._tool("registra_esito", {"task_id": b.id, "esito": "prossimo"}, "telegram")
+    assert res["compito"]["task_id"] == a.id
+    assert await brain.cancel_tasks() == 2  # annulla anche la coda
+
+
+@aio
+async def test_prossimo_in_privacy_non_tocca_il_compito(env):
+    brain, ha, llm, mem, clock = env
+    t = await proposto(env)
+    ha.states["input_boolean.privacy"] = "on"
+    await comando(brain, "prossimo")
+    assert mem.task(t.id).status == "aperto"
+
+
+@aio
+async def test_risponde_dall_echo_anche_se_sta_finendo_di_parlare(env, monkeypatch):
+    brain, ha, llm, mem, clock = env
+    ha.states["assist_satellite.letto"] = "responding"
+    attese = []
+
+    async def attesa(s):
+        attese.append(s)
+        if len(attese) == 3:
+            ha.states["assist_satellite.letto"] = "idle"
+    monkeypatch.setattr("app.brain.asyncio.sleep", attesa)
+    await comando(brain, "fatto")
+    assert len(attese) == 3 and len(dette(ha)) == 1
+
+
+@aio
+async def test_priorita_delle_stanze(env):
+    brain, ha, llm, mem, clock = env
+    ha.states["camera.studio"] = "idle"
+    names = lambda: [r.name for r in brain.rooms()]  # noqa: E731
+    assert names() == ["Cucina", "Studio"]
+    await comando(brain, "priorita", stanza="studio")
+    assert names() == ["Studio", "Cucina"]
+    llm.vision_results = [nuovo("Sgombra la scrivania")]
+    await brain.tick()
+    assert mem.open_tasks()[0].room == "Studio" and len(llm.prompts) == 1
+    brain.raise_priority(brain.cfg.room("Cucina"))
+    assert names() == ["Cucina", "Studio"]
+    assert (await brain._tool("imposta_priorita", {"stanze": ["studio"]}, "telegram"))["ordine"] == ["Studio", "Cucina"]
+    assert "errore" in await brain._tool("imposta_priorita", {"stanze": ["garage"]}, "telegram")
+
+
+@aio
+async def test_pannello_coda_e_priorita(env):
+    from aiohttp.test_utils import TestClient, TestServer
+    brain, ha, llm, mem, clock = env
+    t = await proposto(env)
+    mem.update_task(t.id, status="in_coda")
+    async with TestClient(TestServer(web_mod.make_app(brain))) as c:
+        page = await (await c.post("/priority", data={"room": "Studio"})).text()
+        assert page.index("<strong>Studio") < page.index("<strong>Cucina") and "in coda" in page
+        assert 'value="prossimo"' not in page
+        await c.post("/task", data={"id": t.id, "esito": "fatto"})
+    assert mem.task(t.id).status == "da_verificare"

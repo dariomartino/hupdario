@@ -1,5 +1,5 @@
 name: Hup locale
-version: "0.5.1"
+version: "0.6.0"
 slug: hup_locale
 description: Assistente proattivo che guarda le stanze, ti propone cosa sistemare e ne parla con te a voce, in chat o via notifica.
 url: https://github.com/dariomartino/hupdario
@@ -55,7 +55,6 @@ options:
     - name: Stanza degli ospiti
       camera: camera.ospiti
       motion: binary_sensor.stanza_degli_ospiti_ospiti_person_detected
-      speaker: notify.alexa_media_echo_show_ospiti
       goal: >-
         Stanza degli ospiti ordinata e pronta: niente oggetti accumulati su letto, sedie o
         pavimento, non deve diventare un ripostiglio.
@@ -63,7 +62,6 @@ options:
       camera: camera.studio
       motion: binary_sensor.studio_studio_person_detected
       satellite: assist_satellite.echo_studio_assist_satellite
-      speaker: notify.alexa_media_echo_studio
       goal: >-
         Studio ordinato: scrivania sgombra a fine giornata, cavi e attrezzi riposti, niente
         tazze o piatti dimenticati, carte in pila o archiviate.
@@ -88,12 +86,6 @@ options:
       entity: assist_satellite.living_room_echo_sala_assist_satellite
     - name: Nest cucina
       entity: media_player.nestmini6311_2
-    - name: Alexa studio
-      entity: notify.alexa_media_echo_studio
-    - name: Alexa ospiti
-      entity: notify.alexa_media_echo_show_ospiti
-    - name: Alexa salotto
-      entity: notify.alexa_media_echo_salotto
   telegram_bot_token: ""
   telegram_chat_id: ""
   check_interval_minutes: 30

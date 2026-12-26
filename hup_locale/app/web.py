@@ -8,7 +8,7 @@ from datetime import datetime
 
 from aiohttp import web
 
-from .memory import OPEN_STATUSES
+from .memory import PENDING_STATUSES, QUEUED
 
 log = logging.getLogger("hup.web")
 
@@ -67,16 +67,20 @@ def make_app(brain) -> web.Application:
         if brain.goal_changed(room):
             goal += ('<div class="row"><span class="tag">Obiettivo cambiato in chat</span>'
                      + button("goal", "Torna a quello delle opzioni", room.name, alt=True, room=room.name) + "</div>")
+        if room is not brain.rooms()[0]:
+            action = ('<div class="row">' + button("priority", "Sposta su", room.name, alt=True, room=room.name)
+                      + action + "</div>")
         return (f'<div class="card"><div class="row"><strong>{e(room.name)}</strong>{action}</div>'
                 f'<div class="tag">{status}</div>{goal}</div>')
 
     def task_card(t) -> str:
         actions = ""
-        if t.status in OPEN_STATUSES:
+        if t.status in PENDING_STATUSES:
             actions = '<div class="row" style="justify-content:flex-start;margin-top:8px">' + "".join(
                 button("task", label, t.text, alt=esito != "fatto", id=t.id, esito=esito)
-                for esito, label in (("fatto", "Fatto"), ("dopo", "Dopo"), ("non_serve", "Va bene così"),
-                                     ("annulla", "Annulla"))) + "</div>"
+                for esito, label in (("fatto", "Fatto"), ("prossimo", "Prossimo"), ("dopo", "Dopo"),
+                                     ("non_serve", "Va bene così"), ("annulla", "Annulla"))
+                if not (t.status == QUEUED and esito in ("prossimo", "dopo"))) + "</div>"
         return (f'<div class="card"><div class="row"><span>{e(t.text)}</span><span class="tag">{e(t.room)} · '
                 f'{e(t.status.replace("_", " "))} · {fmt(t.updated_at)}</span></div>'
                 + (f'<div class="tag">{e(t.note)}</div>' if t.note else "") + actions + "</div>")
@@ -89,7 +93,7 @@ def make_app(brain) -> web.Application:
             log.warning("Stato non leggibile: %r", exc)
             available, status = False, "Home Assistant non risponde"
         warnings = "".join(f'<p class="warn">{e(w)}</p>' for w in brain.cfg.warnings)
-        rooms = "".join([await room_card(r) for r in brain.cfg.rooms])
+        rooms = "".join([await room_card(r) for r in brain.rooms()])
         tasks = "".join(map(task_card, mem.tasks_page(20))) or '<p class="sub">Nessun compito finora.</p>'
         rules = "".join(
             f'<div class="card row"><span>{e(r["room"])}: {e(r["text"])}</span>'
@@ -103,7 +107,7 @@ def make_app(brain) -> web.Application:
                 f'{"<meta http-equiv=refresh content=5>" if busy() else ""}<style>{STYLE}</style></head><body><main><h1>{e(brain.cfg.assistant_name)}</h1>'
                 f'<p class="{"sub" if available else "warn"}">{"" if available else "In pausa: "}{e(status)}</p>{warnings}'
                 f'{button("suggest", "Ho 10 minuti, cosa faccio?")}'
-                f'<h2>Stanze</h2>{rooms}<h2>Compiti</h2>{tasks}'
+                f'<h2>Stanze</h2><p class="sub">Dalla più importante: Hup parte dalla prima.</p>{rooms}<h2>Compiti</h2>{tasks}'
                 f'<h2>Regole ed eccezioni</h2>{rules}<h2>Diario</h2><table>{events}</table></main></body></html>')
         return web.Response(text=body, content_type="text/html")
 
@@ -135,10 +139,13 @@ def make_app(brain) -> web.Application:
 
     async def task(form) -> None:
         t = brain.mem.task(str(form.get("id", "")))
-        if not t or t.status not in OPEN_STATUSES:
+        if not t or t.status not in PENDING_STATUSES:
             return
         if form.get("esito") == "annulla":
             await brain._close(t, "annullato")
+        elif form.get("esito") == "prossimo":
+            if not busy():
+                brain._spawn(in_background(brain.next_task(t)))
         elif form.get("esito") in ("fatto", "dopo", "non_serve"):
             await brain.feedback(t.id, form["esito"], canale="pannello")
 
@@ -151,6 +158,11 @@ def make_app(brain) -> web.Application:
         if room:
             brain.reset_goal(room)
 
+    async def priority(form) -> None:
+        room = brain.cfg.room(str(form.get("room", "")))
+        if room:
+            brain.raise_priority(room)
+
     def post(action):
         async def handler(req: web.Request) -> web.Response:
             await action(await req.post())
@@ -158,6 +170,6 @@ def make_app(brain) -> web.Application:
         return handler
 
     app.router.add_get("/", index)
-    for action in (check, suggest, task, rule, goal):
+    for action in (check, suggest, task, rule, goal, priority):
         app.router.add_post(f"/{action.__name__}", post(action))
     return app

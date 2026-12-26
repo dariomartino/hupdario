@@ -14,11 +14,11 @@ from PIL import Image
 from . import prompts
 from .config import Config, Room
 from .llm import LLM, LLMError, Tool
-from .memory import OPEN_STATUSES, Memory, Task
+from .memory import OPEN_STATUSES, PENDING_STATUSES, QUEUED, Memory, Task
 
 log = logging.getLogger("hup.brain")
 
-ESITI = ("fatto", "lo_faccio", "dopo", "non_serve", "altro")
+ESITI = ("fatto", "lo_faccio", "dopo", "prossimo", "non_serve", "altro")
 # Dopo un "sì, lo faccio" ricontrollo con la telecamera dopo questo tempo, senza insistere prima.
 DOING_CHECK_MINUTES = 10
 # Differenza massima di una zona (0-255) sotto la quale la stanza si considera invariata.
@@ -81,6 +81,8 @@ class Brain:
         self._chat_lock = asyncio.Lock()
         self._motion_due: dict[str, float] = {}
         self._asked_from: tuple[str, float] = ("", 0.0)  # Echo da cui è arrivata l'ultima richiesta
+        self._last_sat = ""  # Echo dell'ultimo dialogo
+        self._current_id = ""  # compito di cui ho parlato per ultimo
         self._voice_wait: dict[str, float] = {}  # task_id -> scadenza attesa risposta vocale
         self._before: dict[str, bytes] = {}  # task_id -> foto di quando l'ho proposto (solo in memoria)
         self._bg: set[asyncio.Task] = set()
@@ -91,7 +93,7 @@ class Brain:
     def _startup_cleanup(self) -> None:
         """Allinea la memoria alla configurazione, che può essere cambiata dall'ultimo avvio."""
         names = {r.name for r in self.cfg.rooms}
-        for t in self.mem.open_tasks():
+        for t in self.mem.open_tasks() + self.mem.queued_tasks():
             if t.room not in names:
                 self.mem.update_task(t.id, status="annullato", next_action_at=self.clock())
                 self.mem.log("annullati", f"La stanza non c'è più: {t.text}", t.room)
@@ -190,6 +192,26 @@ class Brain:
         self.mem.reset_goal(room.name)
         self.mem.set(f"goal_base:{room.name}", None)
 
+    def rooms(self) -> list[Room]:
+        """Le stanze in ordine di priorità; quelle mai ordinate restano in fondo, come nelle opzioni."""
+        order = self.mem.get("room_order") or []
+        return sorted(self.cfg.rooms, key=lambda r: order.index(r.name) if r.name in order else len(order))
+
+    def set_priority(self, first: list[Room]) -> list[str]:
+        """Mette queste stanze davanti alle altre, nell'ordine dato."""
+        names = list(dict.fromkeys([r.name for r in first] + [r.name for r in self.rooms()]))
+        self.mem.set("room_order", names)
+        self.mem.log("priorità", ", ".join(names))
+        return names
+
+    def raise_priority(self, room: Room) -> None:
+        """Un posto più su."""
+        rooms = self.rooms()
+        i = rooms.index(room)
+        if i:
+            rooms[i - 1], rooms[i] = rooms[i], rooms[i - 1]
+            self.set_priority(rooms)
+
     def _last_check(self, room: str) -> float:
         return float(self.mem.get(f"last_check:{room}", 0))
 
@@ -212,13 +234,28 @@ class Brain:
             if now - t.created_at > TASK_MAX_AGE_SECONDS and t.next_action_at <= now and t.id not in self._voice_wait:
                 await self._close(t, "fatto_dichiarato" if t.status == "da_verificare" else "lasciato")
                 self.mem.log("lasciato", f"In sospeso da troppo tempo: {t.text}", t.room)
-        for room in self.cfg.rooms:
+        await self._tick_queue(now)
+        for room in self.rooms():
             try:
                 await self._tick_room(room, now)
             except Exception as exc:  # noqa: BLE001  una stanza in errore non ferma le altre
                 log.warning("Controllo %s non riuscito: %r", room.name, exc)
                 self.mem.log("errore", f"Controllo non riuscito: {exc!r}"[:300], room.name)
                 self._retry_later(room)
+
+    async def _tick_queue(self, now: float) -> None:
+        """Riprende un compito dalla coda quando c'è posto: lo ricontrolla con la foto e, se serve, lo ricorda."""
+        for t in self.mem.queued_tasks():
+            if now - t.created_at > TASK_MAX_AGE_SECONDS:
+                await self._close(t, "lasciato")
+                self.mem.log("lasciato", f"In coda da troppo tempo: {t.text}", t.room)
+        if await self._blocking_tasks() >= await self.max_open_tasks():
+            return
+        for room in self.rooms():
+            due = [t for t in self.mem.queued_tasks(room.name) if t.next_action_at <= now]
+            if due and await self.camera_ok(room):
+                self.mem.update_task(due[0].id, status="aperto", next_action_at=now)
+                return
 
     def _retry_later(self, room: Room) -> None:
         """Dopo un errore riprovo tra qualche minuto, non a raffica."""
@@ -292,6 +329,9 @@ class Brain:
             # Ci sono già abbastanza compiti aperti in casa: non serve nemmeno guardare.
             self.mem.set(f"last_check:{room.name}", now)
             return {"esito": "in_attesa", "dettaglio": "troppi compiti già aperti in casa"}
+        if not open_tasks and not force and self.mem.queued_tasks(room.name):
+            self.mem.set(f"last_check:{room.name}", now)
+            return {"esito": "in_attesa", "dettaglio": "c'è già un compito in coda per questa stanza"}
         log.info("Guardo %s (%s)", room.name, reason)
         img = await self._snapshot(room)
         if img is None:
@@ -391,6 +431,9 @@ class Brain:
         self._voice_wait.pop(task.id, None)
         self._before.pop(task.id, None)
         self.mem.set(f"thumb:{task.room}", None)  # così il prossimo controllo guarda se c'è altro da fare
+        await self._clear_notification(task)
+
+    async def _clear_notification(self, task: Task) -> None:
         if task.channel == "app" and self.cfg.notify_service:
             await self._fire(*self.cfg.notify_service.split(".", 1),
                              {"message": "clear_notification", "data": {"tag": f"hup_{task.id}"}})
@@ -419,7 +462,8 @@ class Brain:
         if problem:
             return {"esito": "errore", "dettaglio": problem}
         looked = False
-        for room in sorted(self.cfg.rooms, key=lambda r: self._last_check(r.name)):
+        waiting = {t.room for t in self.mem.queued_tasks()}
+        for room in [r for r in self.rooms() if r.name not in waiting]:
             try:
                 res = await self.check_room(room, "proposta", force=True, announce=announce)
             except Exception as exc:  # noqa: BLE001
@@ -433,9 +477,48 @@ class Brain:
                 looked = True
             else:
                 problem = f"{room.name}: {res.get('dettaglio', res['esito'])}"
+        queued = self.mem.queued_tasks()
+        if queued:
+            t = self.mem.update_task(queued[0].id, status="aperto",
+                                     next_action_at=self.clock() + self.cfg.reminder_minutes * 60)
+            if announce:
+                await self._say(t, f"Non vedo altro di nuovo. In coda c'è: {t.text.rstrip('. ')}. Ci pensi tu?",
+                                interactive=True)
+            return {"esito": "gia_aperto", "compito": t.as_dict()}
         if not looked:
             return {"esito": "errore", "dettaglio": problem or "nessuna stanza da guardare"}
         return {"esito": "ok", "dettaglio": "tutto in ordine nelle stanze che riesco a vedere", "problemi": problem}
+
+    def current_task(self) -> Task | None:
+        """Il compito a cui Dario si riferisce quando dice solo "fatto" o "prossimo"."""
+        tasks = [t for t in self.mem.open_tasks() if t.status == "aperto"]
+        return next((t for t in tasks if t.id == self._current_id), tasks[-1] if tasks else None)
+
+    async def next_task(self, task: Task | None = None, announce: bool = True) -> dict:
+        """Mette in coda il compito attuale e ne propone un altro."""
+        problem = await self.camera_block()
+        if problem:
+            return {"esito": "errore", "dettaglio": problem}
+        task = task or self.current_task()
+        if task and task.status == "aperto":
+            self._voice_wait.pop(task.id, None)
+            self.mem.update_task(task.id, status=QUEUED, reminders=0,
+                                 next_action_at=self.clock() + await self.postpone_minutes() * 60)
+            self.mem.log("in coda", task.text, task.room)
+            await self._clear_notification(task)
+        return await self.suggest(announce)
+
+    async def _tell_suggestion(self, coro) -> None:
+        """Una proposta chiesta a voce: se non c'è niente da proporre, lo dice."""
+        try:
+            res = await coro
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Proposta non riuscita: %r", exc)
+            res = {"esito": "errore", "dettaglio": "qualcosa non ha funzionato"}
+        if res["esito"] == "ok":
+            await self._announce("Ho dato un'occhiata: è tutto in ordine.")
+        elif res["esito"] == "errore":
+            await self._announce(f"Adesso non riesco a guardare: {res['dettaglio']}.")
 
     # ------------------------------------------------------------------ consegna messaggi
     async def _recent(self, entity: str | None) -> tuple[bool, float] | None:
@@ -502,8 +585,13 @@ class Brain:
 
     async def _locate_auto(self) -> tuple[str, str] | None:
         sat, when = self._asked_from
-        if sat and self.clock() - when <= ASKED_SECONDS and await self._usable(sat):
-            return "satellite", sat  # ha appena parlato da lì
+        if sat and self.clock() - when <= ASKED_SECONDS:  # ha appena parlato da lì
+            for _ in range(15):  # l'Echo può stare ancora finendo la sua risposta
+                if await self._usable(sat):
+                    return "satellite", sat
+                if await self.ha.state(sat) in (None, "unavailable", "unknown"):
+                    break
+                await asyncio.sleep(1)
         places: list[tuple[tuple[bool, float], list[str]]] = []
         for sat in self.cfg.satellites:
             for sensor in sat.motion:
@@ -530,6 +618,8 @@ class Brain:
 
     async def _say(self, task: Task, message: str, interactive: bool) -> bool:
         """Consegna il messaggio dove Dario si trova. False se nessun canale ha funzionato."""
+        if interactive:
+            self._current_id = task.id
         try:
             where = await self.locate()
         except Exception as exc:  # noqa: BLE001
@@ -564,6 +654,7 @@ class Brain:
 
     async def _voice(self, sat: str, task: Task, message: str, interactive: bool) -> None:
         if interactive:
+            self._last_sat = sat
             service, data = "start_conversation", {
                 "entity_id": sat,
                 "start_message": message,
@@ -654,7 +745,7 @@ class Brain:
         if esito not in ESITI:
             esito = "altro"
         # Un pulsante di una vecchia notifica non riapre un compito chiuso; "va bene così" vale comunque.
-        if task.status not in OPEN_STATUSES and (esito != "non_serve" or task.status == "non_serve"):
+        if task.status not in PENDING_STATUSES and (esito != "non_serve" or task.status == "non_serve"):
             return {"ok": False, "errore": f"compito già chiuso ({task.status})"}
         self._voice_wait.pop(task.id, None)
         now = self.clock()
@@ -668,6 +759,8 @@ class Brain:
         elif esito == "dopo":
             self.mem.update_task(task.id, status="aperto", next_action_at=now + await self.postpone_minutes() * 60,
                                  note=note, reminders=0)
+        elif esito == "prossimo":
+            self._spawn(self._tell_suggestion(self.next_task(task)))
         elif esito == "non_serve":
             await self._close(task, "non_serve", nota)
             reason = f" ({nota})" if nota else ""
@@ -679,6 +772,7 @@ class Brain:
 
     async def on_feedback_event(self, event: dict) -> None:
         d = event.get("data", {})
+        self._asked_from = (self._last_sat, self.clock())
         await self.feedback(d.get("task_id", ""), d.get("esito", ""), d.get("nota", ""), d.get("canale", "voce"))
 
     async def on_notification_action(self, event: dict) -> None:
@@ -705,7 +799,8 @@ class Brain:
         found = self.cfg.room(room) if room else None
         if room and not found:
             return 0
-        tasks = self.mem.open_tasks(found.name if found else None)
+        name = found.name if found else None
+        tasks = self.mem.open_tasks(name) + self.mem.queued_tasks(name)
         for t in tasks:
             await self._close(t, "annullato")
         if tasks:
@@ -713,19 +808,22 @@ class Brain:
         return len(tasks)
 
     async def on_command(self, event: dict) -> None:
-        """Comandi da Home Assistant (evento hup_command): annulla_compiti, controlla, proponi."""
+        """Comandi da Home Assistant (evento hup_command): annulla_compiti, controlla, proponi, prossimo, fatto, priorita."""
         d = event.get("data", {})
         cmd = d.get("command")
         if cmd == "annulla_compiti":
             await self.cancel_tasks(d.get("stanza"))
-        elif cmd == "proponi":
+        elif cmd in ("proponi", "prossimo", "fatto"):
             sat = str(d.get("satellite") or "")
             self._asked_from = (sat if sat.startswith("assist_satellite.") else "", self.clock())
-            res = await self.suggest()
-            if res["esito"] == "ok":
-                await self._announce("Ho dato un'occhiata: è tutto in ordine.")
-            elif res["esito"] == "errore":
-                await self._announce(f"Adesso non riesco a guardare: {res['dettaglio']}.")
+            if cmd == "fatto":
+                await self._done_by_voice()
+            else:
+                await self._tell_suggestion(self.next_task() if cmd == "prossimo" else self.suggest())
+        elif cmd == "priorita":
+            room = self.cfg.room(str(d.get("stanza", "")))
+            if room:
+                self.set_priority([room])
         elif cmd == "controlla":
             room = self.cfg.room(str(d.get("stanza", "")))
             if not room:
@@ -746,6 +844,18 @@ class Brain:
             elif res["esito"] != "nuovo_compito":
                 await self._announce(f"Non riesco a controllare {room.name}: "
                                      f"{res.get('dettaglio', 'immagine non utilizzabile')}.")
+
+    async def _done_by_voice(self) -> None:
+        task = self.current_task()
+        if task:
+            await self.feedback(task.id, "fatto", canale="voce")
+            message = f"Segnato come fatto: {task.text.rstrip('. ')}."
+        else:
+            message = "Adesso non c'è nessun compito attivo."
+        queued = self.mem.queued_tasks()
+        if queued:
+            message += f" In coda c'è: {queued[0].text.rstrip('. ')}. Se vuoi continuare, di': prossimo compito."
+        await self._announce(message)
 
     async def _announce(self, message: str) -> None:
         where = await self.locate()
@@ -799,6 +909,10 @@ class Brain:
         Tool("proponi_compito", "Sceglie una sola cosa utile da fare adesso, guardando le stanze. Usalo quando Dario "
                                 "chiede cosa può fare o dice di avere un po' di tempo.",
              {"type": "object", "properties": {}}),
+        Tool("imposta_priorita", "Decide quali stanze sistemare prima. Elenca le stanze dalla più importante; quelle "
+                                 "non elencate restano dopo, nell'ordine attuale.",
+             {"type": "object", "properties": {"stanze": {"type": "array", "items": {"type": "string"}}},
+              "required": ["stanze"]}),
         Tool("attiva_privacy", "Mette le telecamere in privacy (le spegne, es. arrivano ospiti). Per toglierla Dario "
                                "deve usare l'interruttore in Home Assistant: tu non puoi farlo.",
              {"type": "object", "properties": {}}),
@@ -812,6 +926,11 @@ class Brain:
             return {"annullati": await self.cancel_tasks(room.name if room else None)}
         if name == "proponi_compito":
             return await self.suggest(announce=False)
+        if name == "imposta_priorita":
+            rooms = [self.cfg.room(str(s)) for s in args.get("stanze") or []]
+            if not rooms or None in rooms:
+                return {"errore": f"Stanze disponibili: {[r.name for r in self.cfg.rooms]}"}
+            return {"ok": True, "ordine": self.set_priority(rooms)}
         if name == "attiva_privacy":
             if not self.cfg.privacy_entity:
                 return {"errore": "privacy_entity non configurato"}
@@ -834,6 +953,8 @@ class Brain:
             return res
         if name == "controlla_stanza":
             return await self.check_room(room, "richiesta", force=True, announce=False)
+        if name == "registra_esito" and args.get("esito") == "prossimo":
+            return await self.next_task(self.mem.task(str(args.get("task_id", ""))), announce=False)
         if name == "registra_esito":
             return await self.feedback(str(args.get("task_id", "")), str(args.get("esito", "")),
                                        str(args.get("nota", "")), canale=source)
@@ -856,8 +977,8 @@ class Brain:
                       f"{e['kind']}: {e['text']}" for e in self.mem.events(12)]
             system = prompts.chat_system(
                 self.cfg.assistant_name, self.cfg.personality, self.now_text(), presence,
-                [{"name": r.name, "goal": self.goal(r)} for r in self.cfg.rooms],
-                [t.as_dict() for t in self.mem.open_tasks()], self.mem.rules(), events)
+                [{"name": r.name, "goal": self.goal(r)} for r in self.rooms()],
+                [t.as_dict() for t in self.mem.open_tasks() + self.mem.queued_tasks()], self.mem.rules(), events)
             self.mem.add_chat("user", text)
             history = self.mem.chat_history()
 

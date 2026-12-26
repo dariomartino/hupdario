@@ -62,7 +62,7 @@ Già creati durante la configurazione:
 
 | Opzione | Significato |
 |---|---|
-| `rooms` | Stanze da seguire: nome, telecamera, sensore di movimento, satellite vocale o altoparlante (`notify.alexa_media_…` oppure `media_player.…`; `none` per disattivarlo), obiettivo in linguaggio naturale |
+| `rooms` | Stanze da seguire: nome, telecamera, sensore di movimento, satellite vocale o altoparlante (`media_player.…` o `notify.…`; `none` per disattivarlo), obiettivo in linguaggio naturale. L'ordine è la priorità iniziale, poi si cambia dal pannello, a voce o in chat |
 | `satellites` | Satelliti vocali e i sensori di movimento che dicono se sei lì vicino |
 | `check_interval_minutes` | Ogni quanto ricontrollare una stanza (se è cambiata) |
 | `max_open_tasks` | Quanti compiti al massimo possono essere aperti in tutta la casa. Se esiste l'aiutante `max_tasks_entity` (*Hup · Compiti massimi*) vale il suo valore |
@@ -83,6 +83,9 @@ Lancia l'evento `hup_command` (per esempio da uno script o da Strumenti → Even
 - `command: annulla_compiti` (con `stanza` facoltativa): annulla i compiti aperti senza salvarli come regole
 - `command: controlla`, `stanza: Cucina`, `annuncia: true`: controlla subito; se è tutto a posto lo dice
 - `command: proponi` (con `satellite` facoltativo, l'Echo da cui rispondere): guarda le stanze e propone una sola cosa da fare
+- `command: prossimo` (con `satellite` facoltativo): mette in coda il compito attuale e ne propone un altro
+- `command: fatto` (con `satellite` facoltativo): segna come fatto il compito attuale
+- `command: priorita`, `stanza: Cucina`: la stanza diventa la più importante
 
 ## Sviluppo
 

@@ -9,6 +9,8 @@ import time
 from dataclasses import dataclass
 
 OPEN_STATUSES = ("aperto", "da_verificare")
+QUEUED = "in_coda"  # messo da parte con "prossimo compito": torna più tardi e intanto non conta come aperto
+PENDING_STATUSES = (*OPEN_STATUSES, QUEUED)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
@@ -110,6 +112,11 @@ class Memory:
             q += " AND room = ?"
             args = (room,)
         return [Task(**dict(r)) for r in self.db.execute(q + " ORDER BY created_at", args)]
+
+    def queued_tasks(self, room: str | None = None) -> list[Task]:
+        """Quelli in coda, dal più vecchio: chi è appena stato saltato è l'ultimo."""
+        rows = self.db.execute("SELECT * FROM tasks WHERE status = ? ORDER BY updated_at", (QUEUED,))
+        return [t for t in (Task(**dict(r)) for r in rows) if room in (None, t.room)]
 
     def recent_closed(self, room: str, hours: float = 24, limit: int = 10) -> list[Task]:
         since = self.clock() - hours * 3600

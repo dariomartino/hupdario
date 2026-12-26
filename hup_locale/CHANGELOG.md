@@ -1,5 +1,12 @@
 # Novità
 
+## 0.6.0
+
+- **Prossimo compito**: quello attuale va in coda e Hup ne propone un altro. Quando non trova altro di nuovo, riprende la coda. Un compito in coda torna da solo dopo il tempo di *Hup · Rimanda*, dopo un nuovo controllo con la foto; dopo 24 ore si chiude.
+- **Fatto a voce**: segna il compito di cui Hup ha parlato per ultimo, senza dover essere in un dialogo.
+- **Priorità delle stanze**: Hup parte dalla prima. Si cambia dal pannello, a voce o in chat.
+- Tolti dai valori predefiniti gli altoparlanti Alexa, che non ci sono più.
+
 ## 0.5.1
 
 - Se chiedi una proposta a voce, Hup risponde dall'Echo a cui hai parlato.
