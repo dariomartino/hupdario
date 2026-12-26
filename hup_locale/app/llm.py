@@ -26,10 +26,12 @@ class Tool:
 
 
 ToolHandler = Callable[[str, dict], Awaitable[Any]]
+Gate = Callable[[], Awaitable[str | None]]  # motivo per cui una foto non può partire, oppure None
 
 MAX_TOOL_ROUNDS = 6
 # Attese tra un tentativo e l'altro quando il fornitore è sovraccarico o la rete cade.
 RETRY_DELAYS = (1, 3)
+MAX_RETRY_AFTER = 20  # se il fornitore chiede di aspettare di più, rinuncio e riprovo al prossimo giro
 RETRY_STATUSES = (429, 500, 502, 503, 504, 529)
 
 
@@ -64,13 +66,19 @@ class LLMError(RuntimeError):
 
 
 async def _post_json(session: aiohttp.ClientSession, url: str, headers: dict, body: dict,
-                     timeout: float) -> tuple[int, dict]:
+                     timeout: float, gate: Gate | None = None) -> tuple[int, dict]:
     """POST con nuovi tentativi sugli errori temporanei. Restituisce (stato, risposta)."""
     for delay in (*RETRY_DELAYS, None):
+        block = await gate() if gate else None
+        if block:
+            raise LLMError(f"Foto non inviata: {block}")
         try:
             async with session.post(url, headers=headers, json=body,
                                     timeout=aiohttp.ClientTimeout(total=timeout)) as r:
                 status, text = r.status, await r.text()
+                asked = r.headers.get("retry-after", "")
+            if asked.isdigit() and delay is not None:
+                delay = int(asked) if int(asked) <= MAX_RETRY_AFTER else None
         except aiohttp.ClientError as exc:
             if delay is None:
                 raise LLMError(f"AI non raggiungibile: {type(exc).__name__}") from exc
@@ -98,6 +106,8 @@ def _parse_object(text: str) -> dict:
 
 
 class LLM:
+    gate: Gate | None = None
+
     async def vision_json(self, system: str, prompt: str, images: list[bytes], schema: dict) -> dict:
         raise NotImplementedError
 
@@ -116,27 +126,20 @@ class GeminiLLM(LLM):
         self.session, self.key, self.model = session, api_key, model
         self.vision_model = vision_model or model
         self._thinking: dict[str, int] = {}  # per modello: ognuno accetta un formato diverso
-        self._store = True  # invio store=false finché il server lo accetta
 
-    async def _post(self, body: dict, model: str | None = None) -> dict:
+    async def _post(self, body: dict, model: str | None = None, gate: Gate | None = None) -> dict:
         model = model or self.model
         while True:
             thinking = self.THINKING[self._thinking.get(model, 0)]
-            payload = dict(body)
+            payload = {**body, "store": False}  # le foto di casa non vanno conservate nei registri di Google
             gen = dict(payload.get("generationConfig", {}))
             if thinking:
                 gen["thinkingConfig"] = thinking
             if gen:
                 payload["generationConfig"] = gen
-            if self._store:
-                payload["store"] = False  # le foto di casa non vanno conservate nei registri di Google
             status, data = await _post_json(
                 self.session, self.URL.format(model=model),
-                {"x-goog-api-key": self.key, "Content-Type": "application/json"}, payload, 120)
-            if status == 400 and self._store and '\\"store\\"' in json.dumps(data):
-                self._store = False
-                log.warning("Gemini non accetta store=false: controlla i registri in AI Studio")
-                continue
+                {"x-goog-api-key": self.key, "Content-Type": "application/json"}, payload, 120, gate)
             if status == 400 and thinking and "think" in json.dumps(data).lower():
                 self._thinking[model] = self._thinking.get(model, 0) + 1
                 log.info("Gemini non accetta %s, provo l'alternativa", thinking)
@@ -168,13 +171,13 @@ class GeminiLLM(LLM):
             },
         }
         try:
-            data = await self._post(body, self.vision_model)
+            data = await self._post(body, self.vision_model, self.gate)
         except LLMError as exc:
             if self.vision_model == self.model or " 404" not in f" {exc}":
                 raise
             log.warning("Modello %s non disponibile, uso %s", self.vision_model, self.model)
             self.vision_model = self.model
-            data = await self._post(body, self.model)
+            data = await self._post(body, self.model, self.gate)
         content = self._content(data)
         return _parse_object("".join(p.get("text", "") for p in content.get("parts", [])))
 
@@ -186,7 +189,9 @@ class GeminiLLM(LLM):
         body: dict = {"systemInstruction": {"parts": [{"text": system}]}, "contents": contents}
         if tools:
             body["tools"] = [{"functionDeclarations": [
-                {"name": t.name, "description": t.description, "parameters": _to_gemini_schema(t.parameters)}
+                {"name": t.name, "description": t.description,
+                 # Gemini rifiuta un oggetto senza campi: per gli strumenti senza argomenti va omesso.
+                 **({"parameters": _to_gemini_schema(t.parameters)} if t.parameters.get("properties") else {})}
                 for t in tools
             ]}]
         for _ in range(MAX_TOOL_ROUNDS):
@@ -214,10 +219,11 @@ class AnthropicLLM(LLM):
     def __init__(self, session: aiohttp.ClientSession, api_key: str, model: str):
         self.session, self.key, self.model = session, api_key, model
 
-    async def _post(self, body: dict) -> dict:
+    async def _post(self, body: dict, gate: Gate | None = None) -> dict:
         status, data = await _post_json(
             self.session, self.URL,
-            {"x-api-key": self.key, "anthropic-version": "2023-06-01", "content-type": "application/json"}, body, 90)
+            {"x-api-key": self.key, "anthropic-version": "2023-06-01", "content-type": "application/json"}, body,
+            90, gate)
         if status >= 400:
             raise LLMError(f"Anthropic {status}: {json.dumps(data)[:400]}")
         if data.get("stop_reason") not in ("end_turn", "tool_use", None):
@@ -238,7 +244,7 @@ class AnthropicLLM(LLM):
             "output_config": {"effort": "low",
                               "format": {"type": "json_schema", "schema": _strict_schema(schema)}},
         }
-        data = await self._post(body)
+        data = await self._post(body, self.gate)
         return _parse_object("".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"))
 
     async def chat(self, system, history, tools, handler):

@@ -23,7 +23,7 @@ e verifica da solo quando hai finito.
 - **Privacy:** in privacy, a *Pulizie mode* spento o se non riesce a leggere quegli interruttori, non
   scatta foto da nessuna strada, nemmeno su richiesta. L'AI può attivare la privacy ma non toglierla.
   Le foto vanno al fornitore AI scelto; l'app non le salva su disco. Quelle che chiedi su Telegram
-  restano nella chat.
+  restano nella chat. Le notifiche mostrano l'immagine del momento, caricata dal telefono.
 - **Memoria:** ricorda i compiti, le tue risposte e le eccezioni ("lo stendino sta lì apposta").
   Quando dici che una cosa va bene così, diventa una regola e non te la ripropone.
 
@@ -38,7 +38,8 @@ Già creati durante la configurazione:
 - `input_boolean.telecamere_in_privacy` (*Telecamere in privacy*) e l'automazione
   *🔒 Sicurezza · Privacy telecamere*: le telecamere restano sempre accese, tranne in privacy, che
   le spegne dalla presa. La privacy si attiva da sola con *Ospiti in casa*; puoi attivarla anche a
-  voce ("attiva privacy telecamere", se l'interruttore è esposto ad Assist) o scrivendolo al bot. In
+  voce ("attiva privacy telecamere", se esponi l'interruttore ad Assist: in quel caso però l'assistente vocale
+  può anche toglierla) o scrivendolo al bot. In
   privacy l'assistente si mette in pausa.
 - La pipeline del satellite vocale deve usare un agente di conversazione con AI (es. Google AI
   Conversation) con il controllo di Home Assistant attivo (API *Assist*).

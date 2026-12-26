@@ -96,11 +96,11 @@ def make_app(brain) -> web.Application:
             f'{button("rule", "Elimina", r["text"], alt=True, id=r["id"])}</div>'
             for r in mem.rules()) or '<p class="sub">Nessuna regola salvata.</p>'
         events = "".join(
-            f'<tr><td class="t">{fmt(ev["ts"])}</td><td class="t">{e(ev["room"] or "")}</td>'
+            f'<tr><td class="t">{fmt(ev["ts"])}</td><td class="tag">{e(ev["room"] or "")}</td>'
             f'<td>{e(ev["kind"])}: {e(ev["text"])}</td></tr>' for ev in mem.events(60))
         body = (f'<!doctype html><html lang="it"><head><meta charset="utf-8">'
                 f'<meta name="viewport" content="width=device-width,initial-scale=1"><title>Hup locale</title>'
-                f'<style>{STYLE}</style></head><body><main><h1>{e(brain.cfg.assistant_name)}</h1>'
+                f'{"<meta http-equiv=refresh content=5>" if busy() else ""}<style>{STYLE}</style></head><body><main><h1>{e(brain.cfg.assistant_name)}</h1>'
                 f'<p class="{"sub" if available else "warn"}">{"" if available else "In pausa: "}{e(status)}</p>{warnings}'
                 f'{button("suggest", "Ho 10 minuti, cosa faccio?")}'
                 f'<h2>Stanze</h2>{rooms}<h2>Compiti</h2>{tasks}'
@@ -113,6 +113,8 @@ def make_app(brain) -> web.Application:
             res = await coro
             if res.get("esito") == "errore":
                 brain.mem.log("errore", res["dettaglio"], room)
+            elif res.get("compiti_aperti"):
+                brain.mem.log("controllo", f"Ancora da fare: {res['compiti_aperti'][0]['compito']}", room)
             elif res.get("esito") == "ok" and not room:
                 brain.mem.log("controllo", res["dettaglio"])
         except Exception as exc:  # noqa: BLE001

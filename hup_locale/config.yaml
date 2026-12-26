@@ -121,8 +121,8 @@ schema:
   privacy_entity: str?
   system_entity: str?
   camera_power_entity: str?
-  quiet_hours_start: match(^([01]?\d|2[0-3]):[0-5]\d$)
-  quiet_hours_end: match(^([01]?\d|2[0-3]):[0-5]\d$)
+  quiet_hours_start: str
+  quiet_hours_end: str
   timezone: str
   rooms:
     - name: str

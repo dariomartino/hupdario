@@ -309,7 +309,7 @@ async def test_privacy_mette_in_pausa_e_blocca_la_chat(env):
     assert "privacy" in res["errore"]
     ha.states["input_boolean.privacy"] = "off"
     await brain._tool("attiva_privacy", {}, "telegram")  # l'AI può solo attivarla, mai toglierla
-    assert ha.calls[-1] == ("input_boolean", "turn_on", {"entity_id": "input_boolean.privacy"})
+    assert ha.calls[-1] == ("homeassistant", "turn_on", {"entity_id": "input_boolean.privacy"})
     assert "turn_off" not in str(ha.calls)
 
 

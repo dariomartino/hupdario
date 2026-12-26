@@ -58,6 +58,11 @@ def thumb_diff(a: list[int] | None, b: list[int] | None) -> float:
     return max(abs(x - y * gain) for x, y in zip(a, b))
 
 
+def clean(text, limit: int = 300) -> str:
+    """Testo ricavato da una foto: una riga sola, breve e senza virgolette, prima di darlo ad altri assistenti."""
+    return " ".join(str(text or "").split()).replace('"', "'")[:limit]
+
+
 def valid_check(result) -> dict:
     """Una risposta incompleta dell'AI non deve passare per "tutto in ordine"."""
     if not (isinstance(result, dict) and isinstance(result.get("immagine_utile"), bool)
@@ -78,6 +83,7 @@ class Brain:
         self._before: dict[str, bytes] = {}  # task_id -> foto di quando l'ho proposto (solo in memoria)
         self._bg: set[asyncio.Task] = set()
         self._seen: dict[str, float] = {}  # stanza -> quando la telecamera ha visto Dario
+        llm.gate = self.camera_block  # ricontrollato prima di ogni invio di foto, anche nei nuovi tentativi
         self._startup_cleanup()
 
     def _startup_cleanup(self) -> None:
@@ -328,21 +334,28 @@ class Brain:
         else:
             self.mem.log("controllo", "Immagine non utilizzabile", room.name)
         await self._apply_verdicts(open_tasks, result["verifiche"] if useful else [], now)
+        if len(self.mem.open_tasks(room.name)) < len(open_tasks):  # chiuso adesso: al prossimo giro guardo di nuovo
+            self.mem.set(f"thumb:{room.name}", None)
         if not useful:
             return {"esito": "immagine_non_utile"}
 
         new = result["nuovo_compito"]
+        # Mentre l'AI guardava può essere nato un compito in un'altra stanza.
+        allow_new = force or await self._blocking_tasks() < await self.max_open_tasks()
+        if reason == "proposta":
+            allow_new = not any(t.status == "aperto" for t in self.mem.open_tasks())
         if not open_tasks and allow_new and new.get("presente") and new.get("compito"):
-            task = self.mem.add_task(room.name, new["compito"], now + self.cfg.reminder_minutes * 60)
+            task = self.mem.add_task(room.name, clean(new["compito"]), now + self.cfg.reminder_minutes * 60)
             self._before[task.id] = photo
             self.mem.log("nuovo", task.text, room.name)
-            message = new.get("messaggio") or task.text
-            if announce and not await self._say(task, message, interactive=True):
+            message = clean(new.get("messaggio")) or task.text
+            if announce and not await self._say(task, message, interactive=True) and (
+                    self.mem.task(task.id).next_action_at == task.next_action_at):
                 self.mem.update_task(task.id, next_action_at=now + RETRY_SECONDS)
             return {"esito": "nuovo_compito", "compito": task.text, "task_id": task.id, "messaggio": message,
                     "descrizione": result.get("descrizione")}
         if not open_tasks:
-            self.mem.log("controllo", f"Tutto ok: {result.get('descrizione', '')}", room.name)
+            self.mem.log("controllo", f"Tutto ok: {clean(result.get('descrizione'))}", room.name)
         return {"esito": "ok", "descrizione": result.get("descrizione"),
                 "compiti_aperti": [t.as_dict() for t in self.mem.open_tasks(room.name)]}
 
@@ -359,7 +372,7 @@ class Brain:
             if v.get("esito") == "fatto":
                 await self._close(task, "fatto")
                 self.mem.log("completato", task.text, task.room)
-                await self._say(task, v.get("messaggio") or "Perfetto, grazie!", interactive=False)
+                await self._say(task, clean(v.get("messaggio")) or "Perfetto, grazie!", interactive=False)
             elif not due:
                 continue
             elif task.status == "da_verificare":
@@ -367,7 +380,7 @@ class Brain:
                 await self._close(task, "fatto_dichiarato")
                 self.mem.log("completato", f"{task.text} (lo dice Dario, dalla foto non risulta)", task.room)
             elif v.get("esito") == "non_fatto":
-                await self._remind(task, v.get("messaggio") or f"Ti ricordo: {task.text}")
+                await self._remind(task, clean(v.get("messaggio")) or f"Ti ricordo: {task.text}")
             else:  # non si vede, o l'AI non si è espressa: riprovo più tardi senza disturbare
                 self.mem.update_task(task.id, next_action_at=now + self.cfg.reminder_minutes * 60)
 
@@ -389,7 +402,8 @@ class Brain:
         reminded = self.mem.update_task(task.id, reminders=task.reminders + 1,
                                         next_action_at=now + self.cfg.reminder_minutes * 60)
         self.mem.log("promemoria", message, task.room)
-        if not await self._say(reminded, message, interactive=True):  # non consegnato: non conta
+        if not await self._say(reminded, message, interactive=True) and (
+                self.mem.task(task.id).next_action_at == reminded.next_action_at):
             self.mem.update_task(task.id, reminders=task.reminders, next_action_at=now + RETRY_SECONDS)
 
     async def suggest(self, announce: bool = True) -> dict:
@@ -410,6 +424,9 @@ class Brain:
                 res = {"esito": "errore", "dettaglio": str(exc)}
             if res["esito"] == "nuovo_compito":
                 return {**res, "stanza": room.name}
+            pending = [t.as_dict() for t in self.mem.open_tasks() if t.status == "aperto"]
+            if pending:  # nato nel frattempo per un'altra strada
+                return {"esito": "gia_aperto", "compito": pending[0]}
             if res["esito"] == "ok":
                 looked = True
             else:
@@ -518,12 +535,13 @@ class Brain:
                 self._voice_wait[task.id] = self.clock() + self.cfg.voice_reply_timeout_minutes * 60
             self._spawn(self._voice(where[1], task, message, interactive))
             return True
-        if where and where[0] == "speaker" and await self._speak(where[1], message):
+        spoke = bool(where) and where[0] == "speaker" and await self._speak(where[1], message)
+        if spoke:
             self.mem.log("voce", message, task.room)
             if not interactive:
                 return True
             # L'altoparlante non ascolta: la risposta arriva dai pulsanti della notifica.
-        return await self._app(task, message, interactive)
+        return await self._app(task, message, interactive) or spoke
 
     async def _speak(self, speaker: str, message: str) -> bool:
         try:
@@ -557,7 +575,8 @@ class Brain:
             log.info("%s non ha ancora confermato la fine del messaggio", sat)
         except Exception as exc:  # noqa: BLE001
             log.warning("Voce non disponibile (%s)", exc)
-            self._voice_wait.pop(task.id, None)
+            if interactive and self._voice_wait.pop(task.id, None) is None:
+                return  # ha già risposto
             await self._app(task, message, interactive)
             return
         self.mem.log("voce", message, task.room)
@@ -617,11 +636,9 @@ class Brain:
             if deadline > now:
                 continue
             task = self.mem.task(tid)
-            if (not task or task.status not in OPEN_STATUSES
-                    or await self._app(task, f"Te ne parlavo a voce: {task.text}", interactive=True)):
-                self._voice_wait.pop(tid, None)
-            else:
-                self._voice_wait[tid] = now + RETRY_SECONDS
+            self._voice_wait.pop(tid, None)
+            if task and task.status in OPEN_STATUSES:
+                await self._app(task, f"Te ne parlavo a voce: {task.text}", interactive=True)
 
     # ------------------------------------------------------------------ risposte di Dario
     async def feedback(self, task_id: str, esito: str, nota: str = "", canale: str = "") -> dict:
@@ -639,11 +656,12 @@ class Brain:
         nota = str(nota or "").strip()
         note = nota or task.note
         if esito == "lo_faccio":
-            self.mem.update_task(task.id, next_action_at=now + DOING_CHECK_MINUTES * 60, note=note, reminders=0)
+            self.mem.update_task(task.id, status="aperto", next_action_at=now + DOING_CHECK_MINUTES * 60,
+                                 note=note, reminders=0)
         elif esito == "fatto":
             self.mem.update_task(task.id, status="da_verificare", next_action_at=now + 90, note=note)
         elif esito == "dopo":
-            self.mem.update_task(task.id, next_action_at=now + await self.postpone_minutes() * 60,
+            self.mem.update_task(task.id, status="aperto", next_action_at=now + await self.postpone_minutes() * 60,
                                  note=note, reminders=0)
         elif esito == "non_serve":
             await self._close(task, "non_serve", nota)
@@ -705,12 +723,14 @@ class Brain:
             room = self.cfg.room(str(d.get("stanza", "")))
             if not room:
                 return
+            reminders = {t.id: t.reminders for t in self.mem.open_tasks(room.name)}
             try:
                 res = await self.check_room(room, "comando", force=True)
             except Exception as exc:  # noqa: BLE001
                 log.warning("Controllo %s non riuscito: %r", room.name, exc)
                 res = {"esito": "errore", "dettaglio": "l'AI non ha risposto"}
-            if not d.get("annuncia"):
+            reminded = any(t.reminders > reminders.get(t.id, 0) for t in self.mem.open_tasks(room.name))
+            if not d.get("annuncia") or reminded:
                 return
             if res["esito"] == "ok" and res["compiti_aperti"]:
                 await self._announce(f"In {room.name} c'è ancora da fare: {res['compiti_aperti'][0]['compito']}")
@@ -788,7 +808,7 @@ class Brain:
         if name == "attiva_privacy":
             if not self.cfg.privacy_entity:
                 return {"errore": "privacy_entity non configurato"}
-            await self.ha.call_service("input_boolean", "turn_on", {"entity_id": self.cfg.privacy_entity})
+            await self.ha.call_service("homeassistant", "turn_on", {"entity_id": self.cfg.privacy_entity})
             self.mem.log("privacy", "Telecamere in privacy")
             return {"ok": True, "privacy": True}
         if name == "guarda_stanza":
@@ -799,8 +819,10 @@ class Brain:
                 prompts.check_system(self.cfg.assistant_name, self.cfg.personality),
                 f"Stanza {room.name}. Domanda di Dario: {args.get('domanda', 'Cosa vedi?')}",
                 [shrink(img)], prompts.LOOK_SCHEMA)
-            if (args.get("invia_foto") and source == "telegram" and self.telegram_photo
-                    and not await self.camera_block()):
+            block = await self.camera_block()
+            if block:
+                return {"errore": block}
+            if (args.get("invia_foto") and source == "telegram" and self.telegram_photo):
                 await self.telegram_photo(img, room.name)
             return res
         if name == "controlla_stanza":
@@ -819,7 +841,10 @@ class Brain:
 
     async def chat(self, text: str, source: str = "telegram") -> str:
         async with self._chat_lock:
-            _, presence = await self.availability()
+            try:
+                _, presence = await self.availability()
+            except Exception:  # noqa: BLE001
+                presence = "Home Assistant non risponde"
             events = [f"{datetime.fromtimestamp(e['ts'], self.cfg.tz):%d/%m %H:%M} {e['room'] or ''} "
                       f"{e['kind']}: {e['text']}" for e in self.mem.events(12)]
             system = prompts.chat_system(

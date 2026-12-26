@@ -517,14 +517,12 @@ async def test_gemini_riprova_e_segnala_risposte_interrotte():
 
 
 @aio
-async def test_gemini_rimanda_l_id_e_rinuncia_a_store_se_rifiutato():
+async def test_gemini_rimanda_l_id_e_omette_parametri_vuoti():
     bodies = []
 
     async def handler(req):
         body = await req.json()
         bodies.append(body)
-        if "store" in body:
-            return web.json_response({"error": {"message": 'Unknown name "store": Cannot find field.'}}, status=400)
         if len(body["contents"]) == 1:
             return web.json_response({"candidates": [{"content": {"parts": [
                 {"functionCall": {"id": "c1", "name": "x", "args": {}}}]}}]})
@@ -537,10 +535,156 @@ async def test_gemini_rimanda_l_id_e_rinuncia_a_store_se_rifiutato():
 
             async def h(name, args):
                 return {}
-            assert await g.chat("s", [{"role": "user", "text": "x"}], [Tool("x", "x", SCHEMA)], h) == "fine"
+            assert await g.chat("s", [{"role": "user", "text": "x"}], [Tool("x", "x", SCHEMA), Tool("y", "y", {"type": "object", "properties": {}})], h) == "fine"
+            assert ["parameters" in f for f in bodies[0]["tools"][0]["functionDeclarations"]] == [True, False]
             assert bodies[-1]["contents"][2]["parts"][0]["functionResponse"]["id"] == "c1"
     finally:
         await runner.cleanup()
+
+
+@aio
+async def test_privacy_tra_un_tentativo_e_l_altro_ferma_la_foto(env):
+    brain, ha = env[0], env[1]
+    sent = []
+
+    async def handler(req):
+        sent.append(1)
+        ha.states["input_boolean.privacy"] = "on"
+        return web.Response(status=503)
+    runner, base = await serve(handler)
+    try:
+        async with aiohttp.ClientSession() as s:
+            g = GeminiLLM(s, "k", "m")
+            g.URL = base + "/{model}"
+            Brain(brain.cfg, ha, g, env[3], clock=env[4])
+            with pytest.raises(LLMError, match="privacy"):
+                await g.vision_json("s", "p", [b"i"], SCHEMA)
+            assert len(sent) == 1
+    finally:
+        await runner.cleanup()
+
+
+# ------------------------------------------------------------------ trovati dalla revisione
+@aio
+async def test_risposta_su_una_foto_scartata_se_scatta_la_privacy(env):
+    brain, ha, llm, mem, clock = env
+
+    async def vision(*a):
+        ha.states["input_boolean.privacy"] = "on"
+        return {"risposta": "si vede il letto"}
+    llm.vision_json = vision
+    res = await brain._tool("guarda_stanza", {"stanza": "cucina", "domanda": "?"}, "telegram")
+    assert list(res) == ["errore"]
+
+
+@aio
+async def test_altoparlante_ok_ma_telefono_no_non_si_ripete(env):
+    brain, ha, llm, mem, clock = env
+    ha.states["binary_sensor.motion_cucina"] = "on"
+    original = ha.call_service
+
+    async def call(domain, service, data=None, return_response=False):
+        if domain == "notify":
+            raise RuntimeError("giù")
+        return await original(domain, service, data)
+    ha.call_service = call
+    task = await proposto(env)
+    llm.vision_results = [verdetto(task, "non_fatto") for _ in range(20)]
+    for _ in range(20):
+        clock.advance(5)
+        await brain.tick()
+    assert ha.names().count("tts.speak") <= 4
+
+
+@aio
+async def test_attesa_vocale_finisce_anche_senza_telefono(env):
+    brain, ha, llm, mem, clock = env
+    brain.cfg.notify_service = None
+    ha.states["binary_sensor.motion_letto"] = "on"
+    await proposto(env)
+    clock.advance(4)
+    await brain.tick()
+    assert brain._voice_wait == {}
+
+
+@aio
+@pytest.mark.parametrize("ripensamento", ["dopo", "lo_faccio"])
+async def test_fatto_e_poi_ci_ripensa(env, ripensamento):
+    brain, ha, llm, mem, clock = env
+    task = await proposto(env)
+    await brain.feedback(task.id, "fatto")
+    await brain.feedback(task.id, ripensamento)
+    assert mem.task(task.id).status == "aperto"
+
+
+@aio
+async def test_errore_vocale_tardivo_non_ripropone(env):
+    brain, ha, llm, mem, clock = env
+    ha.states["binary_sensor.motion_letto"] = "on"
+
+    async def call(domain, service, data=None, return_response=False):
+        if domain == "assist_satellite":
+            await brain.feedback(mem.open_tasks()[0].id, "non_serve")
+            raise RuntimeError("500")
+        ha.calls.append((domain, service, data))
+    ha.call_service = call
+    llm.vision_results = [nuovo()]
+    await brain.tick()
+    await settle()
+    assert mem.open_tasks() == [] and ha.calls == []
+
+
+@aio
+async def test_una_sola_proposta_anche_da_due_strade(env):
+    brain, ha, llm, mem, clock = env
+    ha.states["camera.studio"] = "idle"
+
+    async def vision(*a):
+        for _ in range(3):
+            await asyncio.sleep(0)
+        return nuovo()
+    llm.vision_json = vision
+    await asyncio.gather(brain.tick(), brain.suggest(announce=False))
+    assert len(mem.open_tasks()) == 1
+
+
+@aio
+async def test_chiuso_durante_il_controllo_poi_riguarda(env):
+    brain, ha, llm, mem, clock = env
+    task = await proposto(env)
+    clock.advance(31)
+
+    async def vision(*a):
+        await brain.feedback(task.id, "non_serve")
+        return verdetto(task, "non_fatto")
+    llm.vision_json = vision
+    await brain.tick()
+    del llm.vision_json
+    llm.vision_results = [tutto_ok()]
+    clock.advance(31)
+    await brain.tick()
+    assert len(llm.prompts) == 2
+
+
+@aio
+async def test_controlla_non_dice_due_volte_la_stessa_cosa(env):
+    brain, ha, llm, mem, clock = env
+    task = await proposto(env)
+    clock.advance(31)
+    n = len(ha.calls)
+    llm.vision_results = [verdetto(task, "non_fatto", "Ci pensi?")]
+    await brain.on_command({"data": {"command": "controlla", "stanza": "cucina", "annuncia": True}})
+    assert len(ha.calls) == n + 1
+
+
+@aio
+async def test_chat_funziona_anche_con_home_assistant_giu(env):
+    brain, ha, llm, mem, clock = env
+
+    async def giu(e):
+        raise RuntimeError("502")
+    ha.state = giu
+    assert (await brain.chat("ciao")).startswith("risposta")
 
 
 # ------------------------------------------------------------------ pannello

@@ -26,4 +26,5 @@
 - Chiudere compiti, eliminare regole, ripristinare un obiettivo, vedere perché è in pausa.
 
 **Da controllare dopo l'aggiornamento:** le opzioni già salvate restano quelle di prima. Satelliti e altoparlanti
-nuovi, `max_reminders` e `max_open_tasks` vanno cambiati a mano nella configurazione.
+nuovi e `max_reminders` vanno cambiati a mano nella configurazione. Il numero di compiti aperti si regola con
+l'aiutante *Hup · Compiti massimi*, che vale più dell'opzione `max_open_tasks`.
