@@ -54,6 +54,7 @@ class Config:
     rooms: list[Room]
     satellites: list[Satellite]
     feedback_script: str
+    reply_pipeline: str
     notify_service: str | None
     tts_entity: str
     speaker_select: str | None
@@ -187,6 +188,7 @@ def from_dict(o: dict, data_dir: str = "/data") -> Config:
         rooms=rooms,
         satellites=sats,
         feedback_script=o.get("feedback_script", "script.hup_risposta"),
+        reply_pipeline=o.get("reply_pipeline", "Gemini?"),
         notify_service=_optional(o, "notify_service"),
         tts_entity=o.get("tts_entity", "tts.google_ai_tts"),
         speaker_select=_optional(o, "speaker_select"),

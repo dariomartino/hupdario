@@ -29,6 +29,7 @@ FULL_CHECK_SECONDS = 3 * 3600
 # Un compito ancora in sospeso dopo un giorno si chiude da solo, in silenzio.
 TASK_MAX_AGE_SECONDS = 24 * 3600
 RETRY_SECONDS = 300
+DIALOG_MAX_SECONDS = 120
 ASKED_SECONDS = 180  # per quanto rispondo dall'Echo da cui Dario ha chiesto
 
 TextSender = Callable[[str], Awaitable[None]]
@@ -79,6 +80,7 @@ class Brain:
         self.telegram_photo: PhotoSender | None = None
         self._lock: dict[str, asyncio.Lock] = {r.name: asyncio.Lock() for r in cfg.rooms}
         self._chat_lock = asyncio.Lock()
+        self._dialog_lock = asyncio.Lock()
         self._motion_due: dict[str, float] = {}
         self._asked_from: tuple[str, float] = ("", 0.0)  # Echo da cui è arrivata l'ultima richiesta
         self._last_sat = ""  # Echo dell'ultimo dialogo
@@ -218,6 +220,8 @@ class Brain:
     # ------------------------------------------------------------------ ciclo principale
     async def tick(self) -> None:
         now = self.clock()
+        if not self._dialog_lock.locked():
+            await self._restore_pipeline()  # solo se l'app si è fermata a metà di un dialogo
         available, reason = await self.availability()
         if not available:
             # Chi non ha risposto a voce prima della pausa non va disturbato sul telefono.
@@ -653,6 +657,58 @@ class Brain:
             return False
 
     async def _voice(self, sat: str, task: Task, message: str, interactive: bool) -> None:
+        if not interactive:
+            await self._talk(sat, task, message, interactive)
+            return
+        async with self._dialog_lock:
+            swapped = await self._ai_pipeline(sat)
+            try:
+                await self._talk(sat, task, message, interactive)
+                if swapped:
+                    await self._dialog_end(sat)
+            finally:
+                await self._restore_pipeline()
+
+    async def _ai_pipeline(self, sat: str) -> bool:
+        """Chi risponde a Hup è il primo assistente dell'Echo: per il dialogo ci vuole quello con l'AI."""
+        select = f"select.{sat.split('.', 1)[-1].removesuffix('_assist_satellite')}_assistant"
+        wanted = self.cfg.reply_pipeline
+        try:
+            before = await self.ha.state(select)
+            if wanted.lower() in ("", "none") or before in (None, "unavailable", "unknown", wanted):
+                return False
+            self.mem.set("pipeline_restore", [select, before])
+            await self.ha.call_service("select", "select_option", {"entity_id": select, "option": wanted})
+            return True
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Assistente per le risposte non impostato: %s", exc)
+            return False
+
+    async def _dialog_end(self, sat: str) -> None:
+        """Aspetta che l'Echo resti fermo tre secondi: tra una fase e l'altra passa un attimo da idle."""
+        still = 0
+        for _ in range(DIALOG_MAX_SECONDS):
+            await asyncio.sleep(1)
+            still = still + 1 if await self.ha.state(sat) == "idle" else 0
+            if still == 3:
+                return
+
+    async def _restore_pipeline(self) -> None:
+        saved = self.mem.get("pipeline_restore")
+        if not saved:
+            return
+        select, before = saved
+        try:
+            now = await self.ha.state(select)
+            if now in (None, "unavailable", "unknown"):
+                return  # Echo scollegato: riprovo al prossimo giro
+            if now == self.cfg.reply_pipeline:
+                await self.ha.call_service("select", "select_option", {"entity_id": select, "option": before})
+            self.mem.set("pipeline_restore", None)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Assistente dell'Echo non ripristinato, riprovo: %s", exc)
+
+    async def _talk(self, sat: str, task: Task, message: str, interactive: bool) -> None:
         if interactive:
             self._last_sat = sat
             service, data = "start_conversation", {

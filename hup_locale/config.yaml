@@ -1,5 +1,5 @@
 name: Hup locale
-version: "0.6.0"
+version: "0.6.1"
 slug: hup_locale
 description: Assistente proattivo che guarda le stanze, ti propone cosa sistemare e ne parla con te a voce, in chat o via notifica.
 url: https://github.com/dariomartino/hupdario
@@ -74,6 +74,7 @@ options:
       motion:
         - binary_sensor.motion_sala_xiaomi_occupancy
   feedback_script: script.hup_risposta
+  reply_pipeline: Gemini?
   notify_service: notify.mobile_app_xiaomi_15t_pro
   tts_entity: tts.google_ai_tts
   speaker_select: input_select.hup_altoparlante_avvisi
@@ -128,6 +129,7 @@ schema:
       motion:
         - str
   feedback_script: str
+  reply_pipeline: str
   notify_service: str?
   tts_entity: str
   speaker_select: str?

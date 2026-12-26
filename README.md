@@ -41,8 +41,9 @@ Già creati durante la configurazione:
   voce ("attiva privacy telecamere", se esponi l'interruttore ad Assist: in quel caso però l'assistente vocale
   può anche toglierla) o scrivendolo al bot. In
   privacy l'assistente si mette in pausa.
-- La pipeline del satellite vocale deve usare un agente di conversazione con AI (es. Google AI
-  Conversation) con il controllo di Home Assistant attivo (API *Assist*).
+- Per le risposte a voce serve un assistente con un agente di conversazione AI (es. Google AI
+  Conversation) e il controllo di Home Assistant attivo (API *Assist*). Scrivi il suo nome in `reply_pipeline`:
+  Hup lo imposta come primo assistente dell'Echo solo durante il dialogo (`none` per non cambiarlo mai).
 
 ## Installazione
 

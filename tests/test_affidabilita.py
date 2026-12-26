@@ -928,3 +928,76 @@ async def test_pannello_coda_e_priorita(env):
         assert 'value="prossimo"' not in page
         await c.post("/task", data={"id": t.id, "esito": "fatto"})
     assert mem.task(t.id).status == "da_verificare"
+
+
+# ------------------------------------------------------------------ assistente AI solo durante il dialogo
+SELECT = "select.echo_sala_assistant"
+
+
+@pytest.fixture
+def echo(env, monkeypatch):
+    brain, ha, llm, mem, clock = env
+    ha.states.update({"assist_satellite.echo_sala_assist_satellite": "idle", SELECT: "Comandi casa"})
+    eventi = []
+
+    async def call(domain, service, data=None, return_response=False):
+        ha.calls.append((domain, service, data))
+        if domain == "select":
+            ha.states[data["entity_id"]] = data["option"]
+            eventi.append(data["option"])
+        elif service == "start_conversation":
+            eventi.append(f"parla con {ha.states[SELECT]}")
+    ha.call_service = call
+
+    async def subito(_s):
+        eventi.append("attesa")
+    monkeypatch.setattr("app.brain.asyncio.sleep", subito)
+    return eventi
+
+
+@aio
+async def test_dialogo_con_gemini_poi_torna_comandi_casa(env, echo):
+    brain, ha, llm, mem, clock = env
+    t = mem.add_task("Cucina", "Pentola", clock() + 9e9)
+    await brain._voice("assist_satellite.echo_sala_assist_satellite", t, "La pentola?", True)
+    assert echo == ["Gemini?", "parla con Gemini?", "attesa", "attesa", "attesa", "Comandi casa"]
+    assert mem.get("pipeline_restore") is None
+
+
+@aio
+async def test_assistente_ripristinato_anche_se_la_voce_fallisce(env, echo):
+    brain, ha, llm, mem, clock = env
+    call = ha.call_service
+
+    async def rotto(domain, service, data=None, return_response=False):
+        if service == "start_conversation":
+            raise RuntimeError("giù")
+        await call(domain, service, data)
+    ha.call_service = rotto
+    t = mem.add_task("Cucina", "Pentola", clock() + 9e9)
+    await brain._voice("assist_satellite.echo_sala_assist_satellite", t, "La pentola?", True)
+    assert ha.states[SELECT] == "Comandi casa"
+
+
+@aio
+async def test_assistente_ripristinato_dopo_un_riavvio_a_meta_dialogo(env, echo):
+    brain, ha, llm, mem, clock = env
+    mem.set("pipeline_restore", [SELECT, "Comandi casa"])
+    ha.states[SELECT] = "unavailable"
+    await brain._restore_pipeline()
+    assert mem.get("pipeline_restore")  # Echo scollegato: riprova
+    ha.states[SELECT] = "Gemini?"
+    ha.states["input_boolean.privacy"] = "on"  # anche in pausa
+    await brain.tick()
+    assert ha.states[SELECT] == "Comandi casa" and mem.get("pipeline_restore") is None
+
+
+@aio
+async def test_due_dialoghi_di_fila_non_lasciano_gemini(env, echo):
+    import asyncio
+    brain, ha, llm, mem, clock = env
+    t = mem.add_task("Cucina", "Pentola", clock() + 9e9)
+    sat = "assist_satellite.echo_sala_assist_satellite"
+    await asyncio.gather(brain._voice(sat, t, "Uno?", True), brain._voice(sat, t, "Due?", True))
+    assert ha.states[SELECT] == "Comandi casa"
+    assert [e for e in echo if e != "attesa"] == ["Gemini?", "parla con Gemini?", "Comandi casa"] * 2
