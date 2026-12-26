@@ -36,12 +36,18 @@ class HAClient:
         return {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
 
     # ---------- REST ----------
+    @staticmethod
+    def _check(r: aiohttp.ClientResponse, what: str) -> None:
+        """Al posto di raise_for_status: il repr di quell'errore contiene gli header, token compreso."""
+        if r.status >= 400:
+            raise RuntimeError(f"{what} -> {r.status}")
+
     async def get_state(self, entity_id: str) -> dict | None:
         async with self.session.get(f"{self.api}/states/{entity_id}", headers=self._headers,
                                     timeout=aiohttp.ClientTimeout(total=10)) as r:
             if r.status == 404:
                 return None
-            r.raise_for_status()
+            self._check(r, entity_id)
             return await r.json()
 
     async def state(self, entity_id: str) -> str | None:
@@ -63,7 +69,7 @@ class HAClient:
     async def camera_snapshot(self, entity_id: str) -> bytes:
         async with self.session.get(f"{self.api}/camera_proxy/{entity_id}", headers=self._headers,
                                     timeout=aiohttp.ClientTimeout(total=30)) as r:
-            r.raise_for_status()
+            self._check(r, entity_id)
             return await r.read()
 
     # ---------- WebSocket ----------

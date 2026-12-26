@@ -82,7 +82,7 @@ Lancia l'evento `hup_command` (per esempio da uno script o da Strumenti → Even
 
 - `command: annulla_compiti` (con `stanza` facoltativa): annulla i compiti aperti senza salvarli come regole
 - `command: controlla`, `stanza: Cucina`, `annuncia: true`: controlla subito; se è tutto a posto lo dice
-- `command: proponi`: guarda le stanze e propone una sola cosa da fare
+- `command: proponi` (con `satellite` facoltativo, l'Echo da cui rispondere): guarda le stanze e propone una sola cosa da fare
 
 ## Sviluppo
 

@@ -745,3 +745,42 @@ async def test_senza_chiave_il_pannello_dice_cosa_manca(env):
             assert "Manca gemini_api_key" in await (await s.get(url)).text()
     finally:
         await runner.cleanup()
+
+
+@aio
+async def test_proponi_risponde_dall_echo_che_ha_chiesto(env):
+    brain, ha, llm, mem, clock = env
+    ha.states["assist_satellite.echo_sala"] = "idle"  # nessun movimento: senza satellite andrebbe al telefono
+    llm.vision_results = [nuovo("Sgombra il tavolo.")]
+    await brain.on_command({"data": {"command": "proponi", "satellite": "assist_satellite.echo_sala"}})
+    await asyncio.sleep(0)
+    assert [c[2]["entity_id"] for c in ha.calls if c[1] == "start_conversation"] == ["assist_satellite.echo_sala"]
+    clock.advance(4)  # passato il tempo della richiesta si torna al movimento
+    assert await brain._locate_auto() is None
+
+
+@aio
+async def test_errore_http_senza_token():
+    from aiohttp import web
+    from app.ha import HAClient
+    import aiohttp
+
+    async def rotto(_):
+        return web.Response(status=500)
+    app = web.Application()
+    app.router.add_get("/{tail:.*}", rotto)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    try:
+        async with aiohttp.ClientSession() as s:
+            ha = HAClient.__new__(HAClient)
+            ha.session, ha.token = s, "SEGRETO"
+            ha.api = f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}"
+            for call in (ha.camera_snapshot("camera.x"), ha.get_state("light.x")):
+                with pytest.raises(RuntimeError) as err:
+                    await call
+                assert "500" in str(err.value) and "SEGRETO" not in repr(err.value)
+    finally:
+        await runner.cleanup()

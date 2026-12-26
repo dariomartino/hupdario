@@ -29,6 +29,7 @@ FULL_CHECK_SECONDS = 3 * 3600
 # Un compito ancora in sospeso dopo un giorno si chiude da solo, in silenzio.
 TASK_MAX_AGE_SECONDS = 24 * 3600
 RETRY_SECONDS = 300
+ASKED_SECONDS = 180  # per quanto rispondo dall'Echo da cui Dario ha chiesto
 
 TextSender = Callable[[str], Awaitable[None]]
 PhotoSender = Callable[[bytes, str], Awaitable[None]]
@@ -79,6 +80,7 @@ class Brain:
         self._lock: dict[str, asyncio.Lock] = {r.name: asyncio.Lock() for r in cfg.rooms}
         self._chat_lock = asyncio.Lock()
         self._motion_due: dict[str, float] = {}
+        self._asked_from: tuple[str, float] = ("", 0.0)  # Echo da cui è arrivata l'ultima richiesta
         self._voice_wait: dict[str, float] = {}  # task_id -> scadenza attesa risposta vocale
         self._before: dict[str, bytes] = {}  # task_id -> foto di quando l'ho proposto (solo in memoria)
         self._bg: set[asyncio.Task] = set()
@@ -411,7 +413,7 @@ class Brain:
         for t in self.mem.open_tasks():
             if t.status == "aperto":
                 if announce:
-                    await self._say(t, f"C'è ancora questo da fare: {t.text}. Ci pensi tu?", interactive=True)
+                    await self._say(t, f"C'è ancora questo da fare: {t.text.rstrip('. ')}. Ci pensi tu?", interactive=True)
                 return {"esito": "gia_aperto", "compito": t.as_dict()}
         problem = await self.camera_block()
         if problem:
@@ -499,6 +501,9 @@ class Brain:
         return await self._locate_auto()
 
     async def _locate_auto(self) -> tuple[str, str] | None:
+        sat, when = self._asked_from
+        if sat and self.clock() - when <= ASKED_SECONDS and await self._usable(sat):
+            return "satellite", sat  # ha appena parlato da lì
         places: list[tuple[tuple[bool, float], list[str]]] = []
         for sat in self.cfg.satellites:
             for sensor in sat.motion:
@@ -714,6 +719,8 @@ class Brain:
         if cmd == "annulla_compiti":
             await self.cancel_tasks(d.get("stanza"))
         elif cmd == "proponi":
+            sat = str(d.get("satellite") or "")
+            self._asked_from = (sat if sat.startswith("assist_satellite.") else "", self.clock())
             res = await self.suggest()
             if res["esito"] == "ok":
                 await self._announce("Ho dato un'occhiata: è tutto in ordine.")

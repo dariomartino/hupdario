@@ -1,5 +1,10 @@
 # Novità
 
+## 0.5.1
+
+- Se chiedi una proposta a voce, Hup risponde dall'Echo a cui hai parlato.
+- Quando una foto o uno stato non si legge, il log non riporta più il token interno di Home Assistant.
+
 ## 0.5.0
 
 **Privacy**
