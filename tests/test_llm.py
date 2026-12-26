@@ -68,10 +68,13 @@ async def test_anthropic_vision_e_chat_con_strumenti():
     async def handler(req):
         body = await req.json()
         assert req.headers["x-api-key"] == "k"
-        if body.get("tool_choice"):
+        if "tool_choice" in body:  # come i modelli Claude attuali
+            return web.json_response({"error": "tool_choice forces tool use"}, status=400)
+        if "format" in body["output_config"]:
             assert body["messages"][0]["content"][0]["type"] == "image"
-            return web.json_response({"content": [{"type": "tool_use", "id": "1", "name": "risultato",
-                                                   "input": {"risposta": "ok"}}]})
+            assert body["output_config"]["format"]["schema"]["additionalProperties"] is False
+            return web.json_response({"stop_reason": "end_turn",
+                                      "content": [{"type": "text", "text": '{"risposta": "ok"}'}]})
         if len(body["messages"]) == 1:
             return web.json_response({"content": [{"type": "tool_use", "id": "t1", "name": "registra_esito",
                                                    "input": {"task_id": "abc"}}]})
@@ -83,7 +86,8 @@ async def test_anthropic_vision_e_chat_con_strumenti():
         async with aiohttp.ClientSession() as s:
             llm = AnthropicLLM(s, "k", "m")
             llm.URL = base + "/v1/messages"
-            assert await llm.vision_json("sys", "p", [b"img"], {"type": "object"}) == {"risposta": "ok"}
+            assert await llm.vision_json("sys", "p", [b"img"], {"type": "object", "properties": {
+                "risposta": {"type": "string"}}}) == {"risposta": "ok"}
 
             async def h(name, args):
                 return {"ok": True}

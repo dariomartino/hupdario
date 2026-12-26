@@ -81,7 +81,7 @@ class Memory:
     # ---------- compiti ----------
     def add_task(self, room: str, text: str, next_action_at: float) -> Task:
         now = self.clock()
-        tid = secrets.token_hex(3)
+        tid = "t" + secrets.token_hex(3)  # con una lettera davanti Home Assistant non lo converte in numero
         self.db.execute(
             "INSERT INTO tasks (id, room, text, status, created_at, updated_at, next_action_at) "
             "VALUES (?, ?, ?, 'aperto', ?, ?, ?)",
@@ -91,7 +91,7 @@ class Memory:
         return self.task(tid)
 
     def task(self, tid: str) -> Task | None:
-        row = self.db.execute("SELECT * FROM tasks WHERE id = ?", (tid.strip().lower(),)).fetchone()
+        row = self.db.execute("SELECT * FROM tasks WHERE id = ?", (str(tid).strip().lower(),)).fetchone()
         return Task(**dict(row)) if row else None
 
     def update_task(self, tid: str, **fields) -> Task | None:
@@ -148,6 +148,10 @@ class Memory:
     def set_goal(self, room: str, text: str) -> None:
         self.db.execute("INSERT INTO goals (room, text) VALUES (?, ?) "
                         "ON CONFLICT(room) DO UPDATE SET text = excluded.text", (room, text.strip()))
+        self.db.commit()
+
+    def reset_goal(self, room: str) -> None:
+        self.db.execute("DELETE FROM goals WHERE room = ?", (room,))
         self.db.commit()
 
     # ---------- diario ----------

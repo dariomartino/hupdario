@@ -20,6 +20,16 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("hup")
 
 
+async def keep_running(name: str, job) -> None:
+    """Tiene in vita un servizio: se si interrompe per un errore riparte, senza fermare gli altri."""
+    while True:
+        try:
+            await job()
+        except Exception:  # noqa: BLE001
+            log.exception("%s si è interrotto, riparte tra 30 secondi", name)
+        await asyncio.sleep(30)
+
+
 async def main() -> None:
     cfg = config.load()
     async with aiohttp.ClientSession() as session:
@@ -32,16 +42,17 @@ async def main() -> None:
         ha.on("hup_feedback", brain.on_feedback_event)
         ha.on("mobile_app_notification_action", brain.on_notification_action)
         ha.on("hup_command", brain.on_command)
+        ha.on("homeassistant_started", brain.on_ha_started)
         await brain.sync_speaker_select()
 
-        tasks = [asyncio.create_task(ha.run_events()), asyncio.create_task(brain.run())]
+        services = [("Eventi", ha.run_events), ("Ciclo principale", brain.run)]
 
         if cfg.telegram_bot_token:
             bot = TelegramBot(session, cfg.telegram_bot_token, cfg.telegram_chat_id,
                               lambda text: brain.chat(text, source="telegram"), mem)
             brain.telegram_text = bot.send_text
             brain.telegram_photo = bot.send_photo
-            tasks.append(asyncio.create_task(bot.run()))
+            services.append(("Telegram", bot.run))
         else:
             log.info("Telegram non configurato")
 
@@ -50,7 +61,7 @@ async def main() -> None:
         await web.TCPSite(runner, "0.0.0.0", 8099).start()
         log.info("Hup locale avviato: stanze %s, AI %s", [r.name for r in cfg.rooms], cfg.llm_provider)
         mem.log("avvio", f"Avviato ({cfg.llm_provider})")
-        await asyncio.gather(*tasks)
+        await asyncio.gather(*(keep_running(name, job) for name, job in services))
 
 
 if __name__ == "__main__":

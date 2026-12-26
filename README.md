@@ -8,14 +8,22 @@ e verifica da solo quando hai finito.
 ## Come funziona
 
 - **Quando guarda:** a intervalli regolari, qualche minuto dopo che sei uscito dalla stanza, oppure
-  quando glielo chiedi. Solo se sei in casa, non stai dormendo e non è la fascia di silenzio.
-  Se la stanza non è cambiata dall'ultima volta non chiama nemmeno l'AI.
-- **Cosa fa:** propone al massimo un compito per stanza. Poi ricontrolla: se l'hai fatto ti fa i
-  complimenti, altrimenti ti ricorda con gentilezza (fino a `max_reminders` volte, poi lascia perdere).
+  quando glielo chiedi. Da solo lo fa soltanto se sei in casa, non stai dormendo e non è la fascia di
+  silenzio. Se la stanza non è cambiata dall'ultima volta non chiama nemmeno l'AI (ma ogni 3 ore guarda
+  comunque).
+- **Cosa fa:** propone un compito alla volta. Poi ricontrolla, confrontando la foto di quando l'ha
+  proposto con quella attuale: se l'hai fatto ti fa i complimenti, altrimenti te lo ricorda (fino a
+  `max_reminders` volte, poi lascia perdere). Se dici "fatto" si fida, anche se dalla foto non sembra.
+- **Quando hai tempo:** scrivigli "ho 10 minuti, cosa faccio?" o usa il pulsante nel pannello: guarda le
+  stanze e ti propone una cosa sola.
 - **Dove ti parla:** capisce dove sei dai sensori di movimento e da ciò che vede la telecamera. Se in
   quella stanza c'è un satellite vocale avvia un dialogo; se c'è un altoparlante (Echo o Google Nest)
-  te lo dice a voce e ti manda la notifica con i pulsanti *Fatto*, *Dopo* e *Rispondi*; altrimenti
-  solo la notifica. Telegram è la chat libera.
+  te lo dice a voce e ti manda la notifica con i pulsanti *Fatto*, *Dopo* e *Va bene così* (*Rispondi*
+  se Telegram non è configurato); altrimenti solo la notifica. Telegram è la chat libera.
+- **Privacy:** in privacy, a *Pulizie mode* spento o se non riesce a leggere quegli interruttori, non
+  scatta foto da nessuna strada, nemmeno su richiesta. L'AI può attivare la privacy ma non toglierla.
+  Le foto vanno al fornitore AI scelto; l'app non le salva su disco. Quelle che chiedi su Telegram
+  restano nella chat.
 - **Memoria:** ricorda i compiti, le tue risposte e le eccezioni ("lo stendino sta lì apposta").
   Quando dici che una cosa va bene così, diventa una regola e non te la ripropone.
 
@@ -24,13 +32,14 @@ e verifica da solo quando hai finito.
 Già creati durante la configurazione:
 
 - `script.hup_risposta` (*Hup · Registra risposta*), esposto ad Assist: l'AI della conversazione
-  vocale lo usa per passare la tua risposta all'app.
+  vocale lo usa per passare la tua risposta all'app. Se non è esposto, Hup parla ma non sente le risposte.
 - `input_boolean.hup_dormo` (*Hup · Dormo*): quando è acceso l'assistente non parla. L'automazione
   *🤖 Hup · Stato sonno* lo spegne al primo movimento in cucina del mattino (o alle 12).
 - `input_boolean.telecamere_in_privacy` (*Telecamere in privacy*) e l'automazione
   *🔒 Sicurezza · Privacy telecamere*: le telecamere restano sempre accese, tranne in privacy, che
   le spegne dalla presa. La privacy si attiva da sola con *Ospiti in casa*; puoi attivarla anche a
-  voce ("attiva privacy telecamere") o scrivendolo al bot. In privacy l'assistente si mette in pausa.
+  voce ("attiva privacy telecamere", se l'interruttore è esposto ad Assist) o scrivendolo al bot. In
+  privacy l'assistente si mette in pausa.
 - La pipeline del satellite vocale deve usare un agente di conversazione con AI (es. Google AI
   Conversation) con il controllo di Home Assistant attivo (API *Assist*).
 
@@ -55,13 +64,16 @@ Già creati durante la configurazione:
 | `rooms` | Stanze da seguire: nome, telecamera, sensore di movimento, satellite vocale o altoparlante (`notify.alexa_media_…` oppure `media_player.…`; `none` per disattivarlo), obiettivo in linguaggio naturale |
 | `satellites` | Satelliti vocali e i sensori di movimento che dicono se sei lì vicino |
 | `check_interval_minutes` | Ogni quanto ricontrollare una stanza (se è cambiata) |
-| `max_open_tasks` | Quanti compiti al massimo possono essere aperti in tutta la casa |
+| `max_open_tasks` | Quanti compiti al massimo possono essere aperti in tutta la casa. Se esiste l'aiutante `max_tasks_entity` (*Hup · Compiti massimi*) vale il suo valore |
 | `speakers` / `speaker_select` | Gli altoparlanti disponibili e il selettore *Hup · Altoparlante avvisi*: "Automatico" parla dove sei, "Solo telefono" solo notifiche, oppure scegli un altoparlante fisso |
 | `system_entity` | Interruttore generale *Pulizie mode*: spento = telecamere spente e assistente fermo anche se sei in casa; riacceso = riparte tutto |
+| `camera_power_entity` | La presa che alimenta le telecamere: se è spenta Hup non prova a guardare |
 | `privacy_entity` | L'interruttore che mette in pausa l'assistente e le telecamere |
-| `reminder_minutes` / `postpone_minutes` | Attesa prima di un promemoria / dopo un "dopo" |
-| `quiet_hours_start` / `quiet_hours_end` | Fascia in cui l'assistente non parla mai |
+| `reminder_minutes` / `postpone_minutes` | Attesa prima di un promemoria / dopo un "dopo". Per il secondo, se esiste l'aiutante `postpone_entity` (*Hup · Rimanda*) vale il suo valore |
+| `quiet_hours_start` / `quiet_hours_end` | Fascia in cui l'assistente non parla mai a voce |
 | `personality` | Il carattere dell'assistente |
+
+Per disattivare un'entità facoltativa scrivi `none`.
 
 ## Comandi da Home Assistant
 
@@ -69,10 +81,11 @@ Lancia l'evento `hup_command` (per esempio da uno script o da Strumenti → Even
 
 - `command: annulla_compiti` (con `stanza` facoltativa): annulla i compiti aperti senza salvarli come regole
 - `command: controlla`, `stanza: Cucina`, `annuncia: true`: controlla subito; se è tutto a posto lo dice
+- `command: proponi`: guarda le stanze e propone una sola cosa da fare
 
 ## Sviluppo
 
 ```bash
-pip install aiohttp pillow tzdata pytest pytest-asyncio
+pip install -r hup_locale/requirements.txt pytest pytest-asyncio
 python -m pytest tests
 ```

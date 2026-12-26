@@ -37,9 +37,12 @@ OPTIONS = {
 }
 
 
-def jpeg(color):
+def jpeg(color, oggetto=False):
     buf = io.BytesIO()
-    Image.new("RGB", (64, 48), color).save(buf, "JPEG")
+    im = Image.new("RGB", (64, 48), color)
+    if oggetto:
+        im.paste((20, 20, 20), (10, 10, 20, 20))
+    im.save(buf, "JPEG")
     return buf.getvalue()
 
 
@@ -60,6 +63,7 @@ class FakeHA:
         self.states = {"person.dario": "home", "input_boolean.hup_dormo": "off",
                        "assist_satellite.letto": "idle", "binary_sensor.motion_letto": "off",
                        "binary_sensor.motion_cucina": "off", "input_boolean.privacy": "off",
+                       "input_boolean.pulizie_mode": "on",
                        "camera.cucina": "idle", "camera.studio": "unavailable",
                        "media_player.nest_cucina": "idle", "input_select.altoparlante": "Automatico"}
         self.changed = {"binary_sensor.motion_letto": 0}
@@ -179,7 +183,7 @@ async def test_risposta_vocale_fatto_poi_verifica_e_complimenti(env):
     assert mem.task(task.id).status == "da_verificare"
     clock.advance(2)
     ha.image = jpeg((20, 20, 20))
-    llm.vision_results = [tutto_ok([{"task_id": task.id, "completato": True, "messaggio": "Grande!"}])]
+    llm.vision_results = [tutto_ok([{"task_id": task.id, "esito": "fatto", "messaggio": "Grande!"}])]
     await brain.tick()
     await settle()
     assert mem.task(task.id).status == "fatto"
@@ -194,14 +198,14 @@ async def test_promemoria_fino_al_massimo_poi_lascia_perdere(env):
     task = mem.open_tasks()[0]
     for i in range(2):
         clock.advance(31)
-        llm.vision_results = [tutto_ok([{"task_id": task.id, "completato": False, "messaggio": f"promemoria {i}"}])]
+        llm.vision_results = [tutto_ok([{"task_id": task.id, "esito": "non_fatto", "messaggio": f"promemoria {i}"}])]
         await brain.tick()
     assert mem.task(task.id).reminders == 2
     clock.advance(31)
-    llm.vision_results = [tutto_ok([{"task_id": task.id, "completato": False, "messaggio": "ancora"}])]
+    llm.vision_results = [tutto_ok([{"task_id": task.id, "esito": "non_fatto", "messaggio": "ancora"}])]
     await brain.tick()
     assert mem.task(task.id).status == "lasciato"
-    assert [c[2]["message"] for c in ha.calls][-2:] == ["promemoria 0", "promemoria 1"]
+    assert [c[2]["message"] for c in ha.calls][-3:] == ["promemoria 0", "promemoria 1", "clear_notification"]
 
 
 @pytest.mark.asyncio
@@ -230,7 +234,7 @@ async def test_dopo_rimanda_il_controllo(env):
     await brain.tick()  # nessuna verifica: è stato rimandato di 60 minuti
     assert len(llm.prompts) == 1
     clock.advance(30)
-    llm.vision_results = [tutto_ok([{"task_id": task.id, "completato": True, "messaggio": "ok"}])]
+    llm.vision_results = [tutto_ok([{"task_id": task.id, "esito": "fatto", "messaggio": "ok"}])]
     await brain.tick()
     assert mem.task(task.id).status == "fatto"
 
@@ -253,7 +257,7 @@ async def test_movimento_finito_anticipa_il_controllo(env):
     clock.advance(12)
     await brain.on_state_changed({"data": {"entity_id": "binary_sensor.motion_cucina",
                                            "new_state": {"state": "off"}}})
-    ha.image = jpeg((90, 10, 10))
+    ha.image = jpeg((200, 200, 200), oggetto=True)
     clock.advance(3)
     llm.vision_results = [tutto_ok()]
     await brain.tick()
@@ -292,7 +296,7 @@ async def test_chat_registra_esito_e_regola(env):
 def test_schema_gemini():
     s = _to_gemini_schema(prompts.CHECK_SCHEMA)
     assert s["type"] == "OBJECT"
-    assert s["properties"]["verifiche"]["items"]["properties"]["completato"]["type"] == "BOOLEAN"
+    assert s["properties"]["verifiche"]["items"]["properties"]["esito"]["enum"]
 
 
 @pytest.mark.asyncio
@@ -303,8 +307,10 @@ async def test_privacy_mette_in_pausa_e_blocca_la_chat(env):
     assert llm.prompts == []
     res = await brain._tool("guarda_stanza", {"stanza": "Cucina", "domanda": "?"}, "telegram")
     assert "privacy" in res["errore"]
-    await brain._tool("imposta_privacy", {"attiva": False}, "telegram")
-    assert ha.calls[-1] == ("input_boolean", "turn_off", {"entity_id": "input_boolean.privacy"})
+    ha.states["input_boolean.privacy"] = "off"
+    await brain._tool("attiva_privacy", {}, "telegram")  # l'AI può solo attivarla, mai toglierla
+    assert ha.calls[-1] == ("input_boolean", "turn_on", {"entity_id": "input_boolean.privacy"})
+    assert "turn_off" not in str(ha.calls)
 
 
 @pytest.mark.asyncio
@@ -348,9 +354,10 @@ async def test_movimento_in_cucina_usa_il_nest_e_complimenti_solo_a_voce(env):
     await brain.feedback(task.id, "fatto", canale="app")
     clock.advance(2)
     n = len(ha.calls)
-    llm.vision_results = [tutto_ok([{"task_id": task.id, "completato": True, "messaggio": "Bravo!"}])]
+    llm.vision_results = [tutto_ok([{"task_id": task.id, "esito": "fatto", "messaggio": "Bravo!"}])]
     await brain.tick()
-    assert [c[:2] for c in ha.calls[n:]] == [("tts", "speak")]
+    assert ha.calls[n][2]["message"] == "clear_notification"  # via i pulsanti del compito chiuso
+    assert [c[:2] for c in ha.calls[n + 1:]] == [("tts", "speak")]
 
 
 def test_stanze_salvate_ricevono_i_nuovi_campi_predefiniti():
@@ -380,6 +387,7 @@ async def test_altoparlante_scelto_e_solo_telefono(env):
     llm.vision_results = [nuovo("Altro")]
     await brain.tick()
     assert ha.names()[n:] == ["notify.mobile_app_tel"]
+    assert ha.calls[-1][2]["message"] != "clear_notification"
 
 
 @pytest.mark.asyncio
@@ -409,7 +417,7 @@ async def test_si_lo_faccio_ricontrolla_dopo_dieci_minuti_senza_insistere(env):
     await brain.tick()
     assert len(llm.prompts) == 1  # non ancora
     clock.advance(2)
-    llm.vision_results = [tutto_ok([{"task_id": task.id, "completato": True, "messaggio": "Ottimo"}])]
+    llm.vision_results = [tutto_ok([{"task_id": task.id, "esito": "fatto", "messaggio": "Ottimo"}])]
     await brain.tick()
     assert mem.task(task.id).status == "fatto"
 
@@ -434,7 +442,7 @@ async def test_pulizie_mode_spento_ferma_tutto(env):
     await brain.tick()
     assert llm.prompts == [] and ha.calls == []
     res = await brain._tool("controlla_stanza", {"stanza": "Cucina"}, "telegram")
-    assert "Pulizie" in res["errore"]
+    assert "Pulizie" in res["dettaglio"]
     ha.states["input_boolean.pulizie_mode"] = "on"
     llm.vision_results = [tutto_ok()]
     await brain.tick()

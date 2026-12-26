@@ -1,12 +1,11 @@
 name: Hup locale
-version: "0.4.2"
+version: "0.5.0"
 slug: hup_locale
 description: Assistente proattivo che guarda le stanze, ti propone cosa sistemare e ne parla con te a voce, in chat o via notifica.
 url: https://github.com/dariomartino/hupdario
 arch:
   - aarch64
   - amd64
-init: false
 startup: application
 boot: auto
 homeassistant_api: true
@@ -27,6 +26,7 @@ options:
   sleep_entity: input_boolean.hup_dormo
   privacy_entity: input_boolean.telecamere_in_privacy
   system_entity: input_boolean.pulizie_mode
+  camera_power_entity: switch.telecamere
   quiet_hours_start: "23:30"
   quiet_hours_end: "07:00"
   timezone: Europe/Rome
@@ -48,28 +48,31 @@ options:
     - name: Camera da letto
       camera: camera.letto
       motion: binary_sensor.motion_letto_dx_occupancy
-      satellite: assist_satellite.vaca_a6e7e87e1
+      satellite: assist_satellite.camera_da_letto_echo_letto_assist_satellite
       goal: >-
         Camera da letto in ordine: letto rifatto dopo che mi sono alzato, vestiti nell'armadio
         o nel cesto, comodini sgombri, niente tazze o bicchieri lasciati in giro.
     - name: Stanza degli ospiti
       camera: camera.ospiti
+      motion: binary_sensor.stanza_degli_ospiti_ospiti_person_detected
       speaker: notify.alexa_media_echo_show_ospiti
       goal: >-
         Stanza degli ospiti ordinata e pronta: niente oggetti accumulati su letto, sedie o
         pavimento, non deve diventare un ripostiglio.
     - name: Studio
       camera: camera.studio
+      motion: binary_sensor.studio_studio_person_detected
+      satellite: assist_satellite.echo_studio_assist_satellite
       speaker: notify.alexa_media_echo_studio
       goal: >-
         Studio ordinato: scrivania sgombra a fine giornata, cavi e attrezzi riposti, niente
         tazze o piatti dimenticati, carte in pila o archiviate.
   satellites:
-    - entity: assist_satellite.vaca_a6e7e87e1
+    - entity: assist_satellite.camera_da_letto_echo_letto_assist_satellite
       motion:
         - binary_sensor.motion_letto_dx_occupancy
         - binary_sensor.motion_letto_sx_occupancy
-    - entity: assist_satellite.home_assistant_voice_09a614_assist_satellite
+    - entity: assist_satellite.living_room_echo_sala_assist_satellite
       motion:
         - binary_sensor.motion_sala_xiaomi_occupancy
   feedback_script: script.hup_risposta
@@ -77,18 +80,20 @@ options:
   tts_entity: tts.google_ai_tts
   speaker_select: input_select.hup_altoparlante_avvisi
   speakers:
-    - name: View Assist camera da letto
-      entity: assist_satellite.vaca_a6e7e87e1
+    - name: Echo Letto
+      entity: assist_satellite.camera_da_letto_echo_letto_assist_satellite
+    - name: Echo Studio
+      entity: assist_satellite.echo_studio_assist_satellite
+    - name: Echo Sala
+      entity: assist_satellite.living_room_echo_sala_assist_satellite
     - name: Nest cucina
       entity: media_player.nestmini6311_2
-    - name: Echo studio
+    - name: Alexa studio
       entity: notify.alexa_media_echo_studio
-    - name: Echo Show ospiti
+    - name: Alexa ospiti
       entity: notify.alexa_media_echo_show_ospiti
-    - name: Echo salotto
+    - name: Alexa salotto
       entity: notify.alexa_media_echo_salotto
-    - name: HA Voice soggiorno
-      entity: assist_satellite.home_assistant_voice_09a614_assist_satellite
   telegram_bot_token: ""
   telegram_chat_id: ""
   check_interval_minutes: 30
@@ -97,8 +102,8 @@ options:
   reminder_minutes: 30
   postpone_minutes: 20
   postpone_entity: input_number.hup_rimanda_minuti
-  max_reminders: 3
-  max_open_tasks: 4
+  max_reminders: 1
+  max_open_tasks: 1
   max_tasks_entity: input_number.hup_compiti_massimi
   voice_presence_minutes: 10
   voice_reply_timeout_minutes: 3
@@ -115,8 +120,9 @@ schema:
   sleep_entity: str?
   privacy_entity: str?
   system_entity: str?
-  quiet_hours_start: str
-  quiet_hours_end: str
+  camera_power_entity: str?
+  quiet_hours_start: match(^([01]?\d|2[0-3]):[0-5]\d$)
+  quiet_hours_end: match(^([01]?\d|2[0-3]):[0-5]\d$)
   timezone: str
   rooms:
     - name: str

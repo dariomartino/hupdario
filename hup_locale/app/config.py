@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from dataclasses import dataclass, field
 from datetime import time
 from zoneinfo import ZoneInfo
+
+log = logging.getLogger("hup.config")
 
 
 @dataclass
@@ -44,6 +47,7 @@ class Config:
     sleep_entity: str | None
     privacy_entity: str | None
     system_entity: str | None
+    camera_power_entity: str | None
     quiet_start: time
     quiet_end: time
     tz: ZoneInfo
@@ -68,6 +72,7 @@ class Config:
     voice_presence_minutes: int
     voice_reply_timeout_minutes: int
     data_dir: str = "/data"
+    warnings: list[str] = field(default_factory=list)  # opzioni sbagliate, mostrate nel pannello
 
     def room(self, name: str) -> Room | None:
         key = name.strip().lower()
@@ -80,6 +85,12 @@ class Config:
 def _parse_time(value: str) -> time:
     hh, mm = value.strip().split(":")[:2]
     return time(int(hh), int(mm))
+
+
+def _optional(o: dict, key: str, default: str | None = None) -> str | None:
+    """Entità facoltativa: vuoto o "none" la disattiva."""
+    value = str(o.get(key, default) or "").strip()
+    return None if value.lower() in ("", "none") else value
 
 
 DEFAULTS_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config.yaml")
@@ -133,11 +144,28 @@ def load(path: str | None = None) -> Config:
 
 
 def from_dict(o: dict, data_dir: str = "/data") -> Config:
-    rooms = [
-        Room(name=r["name"], camera=r["camera"], goal=r.get("goal", ""), motion=r.get("motion") or None,
-             satellite=r.get("satellite") or None, speaker=r.get("speaker") or None)
-        for r in o.get("rooms", [])
-    ]
+    warnings: list[str] = []
+
+    def parsed(key: str, default: str, parse):
+        """Un'opzione scritta male non deve impedire l'avvio: uso il predefinito e lo segnalo."""
+        value = o.get(key, default)
+        try:
+            return parse(value)
+        except (ValueError, KeyError, OSError, AttributeError):  # ZoneInfoNotFoundError è un KeyError
+            warnings.append(f"Opzione {key} non valida ({value!r}): uso {default}")
+            log.warning(warnings[-1])
+            return parse(default)
+
+    rooms: list[Room] = []
+    for r in o.get("rooms", []):
+        room = Room(name=r["name"].strip(), camera=r["camera"].strip(), goal=r.get("goal", ""),
+                    motion=_optional(r, "motion"), satellite=_optional(r, "satellite"),
+                    speaker=_optional(r, "speaker"))
+        if any(x.name.lower() == room.name.lower() for x in rooms):
+            warnings.append(f"Stanza {room.name} ripetuta: uso solo la prima")
+            log.warning(warnings[-1])
+            continue
+        rooms.append(room)
     sats = [Satellite(entity=s["entity"], motion=list(s.get("motion") or [])) for s in o.get("satellites", [])]
     return Config(
         llm_provider=o.get("llm_provider", "gemini"),
@@ -149,18 +177,19 @@ def from_dict(o: dict, data_dir: str = "/data") -> Config:
         assistant_name=o.get("assistant_name", "Hup"),
         personality=o.get("personality", "Amichevole e diretto."),
         person_entity=o.get("person_entity", "person.dario"),
-        sleep_entity=o.get("sleep_entity") or None,
-        privacy_entity=o.get("privacy_entity") or None,
-        system_entity=o.get("system_entity", "input_boolean.pulizie_mode") or None,
-        quiet_start=_parse_time(o.get("quiet_hours_start", "23:30")),
-        quiet_end=_parse_time(o.get("quiet_hours_end", "07:00")),
-        tz=ZoneInfo(o.get("timezone", "Europe/Rome")),
+        sleep_entity=_optional(o, "sleep_entity"),
+        privacy_entity=_optional(o, "privacy_entity"),
+        system_entity=_optional(o, "system_entity", "input_boolean.pulizie_mode"),
+        camera_power_entity=_optional(o, "camera_power_entity"),
+        quiet_start=parsed("quiet_hours_start", "23:30", _parse_time),
+        quiet_end=parsed("quiet_hours_end", "07:00", _parse_time),
+        tz=parsed("timezone", "Europe/Rome", ZoneInfo),
         rooms=rooms,
         satellites=sats,
         feedback_script=o.get("feedback_script", "script.hup_risposta"),
-        notify_service=o.get("notify_service") or None,
+        notify_service=_optional(o, "notify_service"),
         tts_entity=o.get("tts_entity", "tts.google_ai_tts"),
-        speaker_select=o.get("speaker_select") or None,
+        speaker_select=_optional(o, "speaker_select"),
         speakers=[Speaker(name=x["name"], entity=x["entity"]) for x in o.get("speakers", [])],
         telegram_bot_token=o.get("telegram_bot_token", "") or "",
         telegram_chat_id=str(o.get("telegram_chat_id", "") or ""),
@@ -168,12 +197,13 @@ def from_dict(o: dict, data_dir: str = "/data") -> Config:
         min_minutes_between_checks=int(o.get("min_minutes_between_checks", 10)),
         motion_cleared_minutes=int(o.get("motion_cleared_minutes", 3)),
         reminder_minutes=int(o.get("reminder_minutes", 30)),
-        postpone_minutes=int(o.get("postpone_minutes", 60)),
-        max_reminders=int(o.get("max_reminders", 3)),
-        max_open_tasks=int(o.get("max_open_tasks", 2)),
-        postpone_entity=o.get("postpone_entity", "input_number.hup_rimanda_minuti") or None,
-        max_tasks_entity=o.get("max_tasks_entity", "input_number.hup_compiti_massimi") or None,
+        postpone_minutes=int(o.get("postpone_minutes", 20)),
+        max_reminders=int(o.get("max_reminders", 1)),
+        max_open_tasks=int(o.get("max_open_tasks", 1)),
+        postpone_entity=_optional(o, "postpone_entity", "input_number.hup_rimanda_minuti"),
+        max_tasks_entity=_optional(o, "max_tasks_entity", "input_number.hup_compiti_massimi"),
         voice_presence_minutes=int(o.get("voice_presence_minutes", 10)),
         voice_reply_timeout_minutes=int(o.get("voice_reply_timeout_minutes", 3)),
         data_dir=data_dir,
+        warnings=warnings,
     )

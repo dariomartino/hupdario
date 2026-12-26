@@ -29,6 +29,7 @@ class HAClient:
         self.session = session
         self._handlers: dict[str, list[EventHandler]] = {}
         self._tasks: set[asyncio.Task] = set()  # riferimenti forti: altrimenti i task possono sparire
+        self._delay = 2
 
     @property
     def _headers(self) -> dict:
@@ -36,7 +37,8 @@ class HAClient:
 
     # ---------- REST ----------
     async def get_state(self, entity_id: str) -> dict | None:
-        async with self.session.get(f"{self.api}/states/{entity_id}", headers=self._headers) as r:
+        async with self.session.get(f"{self.api}/states/{entity_id}", headers=self._headers,
+                                    timeout=aiohttp.ClientTimeout(total=10)) as r:
             if r.status == 404:
                 return None
             r.raise_for_status()
@@ -70,17 +72,15 @@ class HAClient:
 
     async def run_events(self) -> None:
         """Resta collegato al WebSocket e smista gli eventi; si riconnette da solo."""
-        delay = 2
         while True:
             try:
                 await self._ws_session()
-                delay = 2
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
-                log.warning("WebSocket HA caduto (%s), riprovo tra %ss", exc, delay)
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, 60)
+                log.warning("WebSocket HA caduto (%s), riprovo tra %ss", exc, self._delay)
+            await asyncio.sleep(self._delay)
+            self._delay = min(self._delay * 2, 10)
 
     async def _ws_session(self) -> None:
         async with self.session.ws_connect(self.ws_url, heartbeat=30) as ws:
@@ -90,6 +90,7 @@ class HAClient:
                 msg = await ws.receive_json()
             if msg.get("type") != "auth_ok":
                 raise RuntimeError(f"autenticazione WebSocket fallita: {msg}")
+            self._delay = 2
             for i, ev in enumerate(self._handlers, start=1):
                 await ws.send_json({"id": i, "type": "subscribe_events", "event_type": ev})
             log.info("Collegato agli eventi di Home Assistant: %s", ", ".join(self._handlers))
@@ -104,7 +105,7 @@ class HAClient:
                 event = data["event"]
                 etype = event.get("event_type")
                 if etype != "state_changed":
-                    log.info("Evento ricevuto: %s %s", etype, event.get("data"))
+                    log.info("Evento ricevuto: %s", etype)
                 for h in self._handlers.get(etype, []):
                     task = asyncio.create_task(self._safe(h, event))
                     self._tasks.add(task)
