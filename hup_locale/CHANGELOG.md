@@ -1,5 +1,9 @@
 # Novità
 
+## 0.6.4
+
+- Nel dialogo a voce Hup non fa più domande dopo la prima: ogni domanda riapriva il microfono e, con le frasi inventate dal silenzio, il dialogo andava avanti da solo. Se la frase non c'entra con il compito, chiude con "Va bene, ne riparliamo".
+
 ## 0.6.3
 
 - Se dopo un messaggio nessuno parla, il riconoscimento vocale può inventare una frase ("Va bene"). Hup ora chiede a Home Assistant se in quell'ascolto c'era davvero una voce: se non c'era scarta la risposta, il compito resta com'era e arriva la notifica. Se Home Assistant non sa dirlo, la risposta vale.
