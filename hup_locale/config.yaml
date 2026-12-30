@@ -1,5 +1,5 @@
 name: Hup locale
-version: "0.6.1"
+version: "0.6.2"
 slug: hup_locale
 description: Assistente proattivo che guarda le stanze, ti propone cosa sistemare e ne parla con te a voce, in chat o via notifica.
 url: https://github.com/dariomartino/hupdario
@@ -34,6 +34,7 @@ options:
     - name: Cucina
       camera: camera.cucina
       motion: binary_sensor.motion_cucina_xiaomi_occupancy
+      satellite: assist_satellite.kitchen_cucina_assist_satellite
       speaker: media_player.nestmini6311_2
       goal: >-
         Cucina in ordine e pulita: piani di lavoro e tavolo liberi, niente piatti o pentole
@@ -85,6 +86,8 @@ options:
       entity: assist_satellite.echo_studio_assist_satellite
     - name: Echo Sala
       entity: assist_satellite.living_room_echo_sala_assist_satellite
+    - name: Echo Cucina
+      entity: assist_satellite.kitchen_cucina_assist_satellite
     - name: Nest cucina
       entity: media_player.nestmini6311_2
   telegram_bot_token: ""

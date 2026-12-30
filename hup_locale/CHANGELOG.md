@@ -1,5 +1,9 @@
 # Novità
 
+## 0.6.2
+
+- Aggiunto l'Echo Cucina: in cucina Hup parla e ascolta da lì. Il Nest della cucina resta come riserva quando l'Echo è occupato o scollegato.
+
 ## 0.6.1
 
 - Quando Hup ti parla da un Echo, il primo assistente dell'Echo diventa per la durata del dialogo quello di `reply_pipeline` (*Gemini?*), poi torna quello di prima. Così "Alexa" può restare su un assistente senza AI e le risposte a voce a Hup vengono capite lo stesso.
