@@ -828,6 +828,14 @@ class Brain:
 
     async def on_feedback_event(self, event: dict) -> None:
         d = event.get("data", {})
+        try:
+            heard = d.get("canale", "voce") != "voce" or await self.ha.heard_voice(self._last_sat)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Non so se qualcuno ha parlato, tengo la risposta: %r", exc)
+            heard = True
+        if not heard:  # il compito resta in attesa: allo scadere arriva la notifica
+            log.info("Risposta scartata, nessuno ha parlato: %s %s", d.get("esito"), d.get("nota", ""))
+            return
         self._asked_from = (self._last_sat, self.clock())
         await self.feedback(d.get("task_id", ""), d.get("esito", ""), d.get("nota", ""), d.get("canale", "voce"))
 

@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import os
+from datetime import datetime, timezone
 from typing import Awaitable, Callable
 
 import aiohttp
@@ -88,14 +89,48 @@ class HAClient:
             await asyncio.sleep(self._delay)
             self._delay = min(self._delay * 2, 10)
 
+    async def _ws_auth(self, ws: aiohttp.ClientWebSocketResponse) -> None:
+        msg = await ws.receive_json()
+        if msg.get("type") == "auth_required":
+            await ws.send_json({"type": "auth", "access_token": self.token})
+            msg = await ws.receive_json()
+        if msg.get("type") != "auth_ok":
+            raise RuntimeError(f"autenticazione WebSocket fallita: {msg}")
+
+    async def heard_voice(self, satellite: str) -> bool:
+        """False solo se l'ascolto appena finito su quel satellite si è chiuso senza che nessuno parlasse.
+
+        In quel caso il riconoscimento vocale riceve lo stesso l'audio e può inventare una frase."""
+        async with asyncio.timeout(5), self.session.ws_connect(self.ws_url) as ws:
+            await self._ws_auth(ws)
+            sent = 0
+
+            async def ask(kind: str, **data) -> dict:
+                nonlocal sent
+                sent += 1
+                await ws.send_json({"id": sent, "type": f"assist_pipeline/{kind}", **data})
+                msg = await ws.receive_json()
+                if not msg.get("success"):
+                    raise RuntimeError(f"{kind} -> {msg.get('error')}")
+                return msg["result"]
+
+            runs = []
+            for p in (await ask("pipeline/list"))["pipelines"]:
+                for run in (await ask("pipeline_debug/list", pipeline_id=p["id"]))["pipeline_runs"]:
+                    started = datetime.fromisoformat(run["timestamp"])
+                    if (datetime.now(timezone.utc) - started).total_seconds() < 180:  # Gemini a volte tarda più di un minuto
+                        runs.append((started, p["id"], run["pipeline_run_id"]))
+            for _, pipeline, run_id in sorted(runs, reverse=True):
+                events = (await ask("pipeline_debug/get", pipeline_id=pipeline, pipeline_run_id=run_id))["events"]
+                if not events or (satellite and (events[0]["data"] or {}).get("satellite_id") != satellite):
+                    continue
+                types = {e["type"] for e in events}
+                return "stt-vad-end" not in types or "stt-vad-start" in types
+        return True
+
     async def _ws_session(self) -> None:
         async with self.session.ws_connect(self.ws_url, heartbeat=30) as ws:
-            msg = await ws.receive_json()
-            if msg.get("type") == "auth_required":
-                await ws.send_json({"type": "auth", "access_token": self.token})
-                msg = await ws.receive_json()
-            if msg.get("type") != "auth_ok":
-                raise RuntimeError(f"autenticazione WebSocket fallita: {msg}")
+            await self._ws_auth(ws)
             self._delay = 2
             for i, ev in enumerate(self._handlers, start=1):
                 await ws.send_json({"id": i, "type": "subscribe_events", "event_type": ev})

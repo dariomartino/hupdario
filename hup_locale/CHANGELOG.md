@@ -1,5 +1,9 @@
 # Novità
 
+## 0.6.3
+
+- Se dopo un messaggio nessuno parla, il riconoscimento vocale può inventare una frase ("Va bene"). Hup ora chiede a Home Assistant se in quell'ascolto c'era davvero una voce: se non c'era scarta la risposta, il compito resta com'era e arriva la notifica. Se Home Assistant non sa dirlo, la risposta vale.
+
 ## 0.6.2
 
 - Aggiunto l'Echo Cucina: in cucina Hup parla e ascolta da lì. Il Nest della cucina resta come riserva quando l'Echo è occupato o scollegato.

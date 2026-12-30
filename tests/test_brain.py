@@ -68,6 +68,7 @@ class FakeHA:
                        "media_player.nest_cucina": "idle", "input_select.altoparlante": "Automatico"}
         self.changed = {"binary_sensor.motion_letto": 0}
         self.calls = []
+        self.voice = True
         self.image = jpeg((200, 200, 200))
 
     async def state(self, e):
@@ -78,6 +79,9 @@ class FakeHA:
             return None
         ts = datetime.fromtimestamp(self.changed.get(e, 0), timezone.utc).isoformat()
         return {"state": self.states[e], "last_changed": ts}
+
+    async def heard_voice(self, satellite):
+        return self.voice
 
     async def camera_snapshot(self, e):
         return self.image
@@ -188,6 +192,22 @@ async def test_risposta_vocale_fatto_poi_verifica_e_complimenti(env):
     await settle()
     assert mem.task(task.id).status == "fatto"
     assert ha.calls[-1][1] == "announce" and ha.calls[-1][2]["message"] == "Grande!"
+
+
+@pytest.mark.asyncio
+async def test_risposta_senza_voce_scartata_e_arriva_la_notifica(env):
+    brain, ha, llm, mem, clock = env
+    ha.states["binary_sensor.motion_letto"] = "on"
+    llm.vision_results = [nuovo()]
+    await brain.tick()
+    task = mem.open_tasks()[0]
+    ha.voice = False
+    await brain.on_feedback_event({"data": {"task_id": task.id, "esito": "non_serve", "canale": "voce"}})
+    assert mem.task(task.id).status == task.status and not mem.rules()
+    clock.advance(4)
+    await brain.tick()
+    await settle()
+    assert "notify.mobile_app_tel" in ha.names()
 
 
 @pytest.mark.asyncio

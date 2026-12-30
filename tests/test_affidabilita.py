@@ -786,6 +786,70 @@ async def test_errore_http_senza_token():
         await runner.cleanup()
 
 
+@aio
+@pytest.mark.parametrize("eventi, sat, eta, atteso", [
+    (["run-start", "stt-start", "stt-vad-end", "stt-end"], "assist_satellite.studio", 5, False),
+    (["run-start", "stt-start", "stt-vad-start", "stt-vad-end", "stt-end"], "assist_satellite.studio", 5, True),
+    (["run-start", "stt-start", "stt-end"], "assist_satellite.studio", 5, True),  # nessuno sa se c'era voce
+    (["run-start", "stt-start", "stt-vad-end", "stt-end"], "assist_satellite.sala", 5, True),  # un altro Echo
+    (["run-start", "stt-start", "stt-vad-end", "stt-end"], "assist_satellite.studio", 300, True),  # troppo vecchio
+])
+async def test_ascolto_senza_voce(eventi, sat, eta, atteso):
+    from datetime import datetime, timedelta, timezone
+    from app.ha import HAClient
+    ora = datetime.now(timezone.utc)
+
+    def run(i, secondi):
+        return {"pipeline_run_id": i, "timestamp": (ora - timedelta(seconds=secondi)).isoformat()}
+    parlato = [{"type": t, "data": {"satellite_id": "assist_satellite.studio"}}
+               for t in ("run-start", "stt-vad-start", "stt-vad-end")]
+    risposte = {
+        "assist_pipeline/pipeline/list": lambda m: {"pipelines": [{"id": "casa"}, {"id": "ai"}]},
+        "assist_pipeline/pipeline_debug/list": lambda m: {"pipeline_runs": (
+            [run("prima", eta + 20), run("ultimo", eta)] if m["pipeline_id"] == "ai" else [])},
+        "assist_pipeline/pipeline_debug/get": lambda m: {"events": parlato if m["pipeline_run_id"] == "prima" else [
+            {"type": t, "data": {"satellite_id": "assist_satellite.studio"} if t == "run-start" else None}
+            for t in eventi]},
+    }
+
+    async def ws(request):
+        w = web.WebSocketResponse()
+        await w.prepare(request)
+        await w.send_json({"type": "auth_required"})
+        await w.receive_json()
+        await w.send_json({"type": "auth_ok"})
+        async for raw in w:
+            m = raw.json()
+            await w.send_json({"id": m["id"], "type": "result", "success": True, "result": risposte[m["type"]](m)})
+        return w
+    app = web.Application()
+    app.router.add_get("/", ws)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    try:
+        async with aiohttp.ClientSession() as s:
+            ha = HAClient.__new__(HAClient)
+            ha.session, ha.token = s, "x"
+            ha.ws_url = f"ws://127.0.0.1:{site._server.sockets[0].getsockname()[1]}/"
+            assert await ha.heard_voice(sat) is atteso
+    finally:
+        await runner.cleanup()
+
+
+@aio
+async def test_controllo_voce_non_riuscito_tiene_la_risposta(env):
+    brain, ha, llm, mem, clock = env
+    t = await proposto(env)
+
+    async def rotto(_):
+        raise RuntimeError("giù")
+    ha.heard_voice = rotto
+    await brain.on_feedback_event({"data": {"task_id": t.id, "esito": "fatto", "canale": "voce"}})
+    assert mem.task(t.id).status == "da_verificare"
+
+
 # ------------------------------------------------------------------ coda, fatto a voce e priorità
 def comando(brain, cmd, **kw):
     return brain.on_command({"data": {"command": cmd, "satellite": "assist_satellite.letto", **kw}})
